@@ -75,8 +75,13 @@ protocol; SPEED codes mean different clocks per engine:
 ## Electrical (app side)
 
 - External I2C of the Flipper: SDA = PC1 = **pin 15**, SCL = PC0 = **pin 16**, GND = pin 8/11/18, 3.3 V.
-- The app enables the internal pull-ups on PC0/PC1 (open drain). No strong external pull-ups:
-  on the G3 the SoC's TX pad cannot pull a 1.8 kΩ pull-up low (seen on a Raspberry Pi).
+- The app enables the internal pull-ups on PC0/PC1 (open drain, ~40 kΩ). They are enough up to
+  100 kHz. For 400 kHz add 10 kΩ from SDA and from SCL to 3.3 V (pin 9): with the internal ones
+  alone a bit that is 1 is sometimes read as 0, with no error (on the G3, hardware engine, a
+  128 KB block: 3 bad reads of 11; with 10 kΩ, 60 right of 60, about 25 KB/s). No strong
+  external pull-ups: on the G3 the SoC's TX pad cannot pull a 1.8 kΩ pull-up low (seen on a
+  Raspberry Pi). 4.7 kΩ was not tried. A host should read twice and compare (microsnander `-v`):
+  nothing checks the bytes on the wires.
 - Wiring to a SigmaStar board: board TX → SDA (pin 15), board RX → SCL (pin 16), GND → GND.
 
 ## On-device SigmaStar start (app menu, not a protocol command)

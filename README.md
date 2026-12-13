@@ -61,10 +61,30 @@ The SigmaStar ISP sits on the UART console pins: the board's TX is SDA, its RX i
 | RX | pin 16 (PC0, SCL) |
 | GND | pin 8, 11 or 18 (GND) |
 
-Levels are 3.3 V. Do not add strong external pull-ups: on the Aqara G3 the SoC's TX pad cannot
-pull a 1.8 kΩ pull-up low. The Flipper's internal pull-ups (~40 kΩ) are enough up to 100 kHz;
-with them alone the hardware engine's 400 kHz runs at roughly 280 kHz because of the slow
-rising edges.
+Levels are 3.3 V.
+
+### Pull-ups
+
+The app turns on the Flipper's internal pull-ups (~40 kΩ) on both lines. They are enough up to
+100 kHz. At 400 kHz they are too weak: the lines rise slowly, the clock runs at roughly 280 kHz,
+and a bit that is 1 is sometimes read as 0. Nothing checks the bytes on the I2C wires, so a read
+can end with wrong data and no error.
+
+For 400 kHz add a 10 kΩ resistor from SDA (pin 15) to 3.3 V (pin 9) and another from SCL
+(pin 16) to 3.3 V. Do not add strong pull-ups: on the Aqara G3 the SoC's TX pad cannot pull a
+1.8 kΩ pull-up low. 4.7 kΩ was not tried.
+
+Measured on an Aqara G3 with the hardware engine, the same 128 KB block read again and again:
+
+| Pull-ups | Clock | Reads | Right | Wrong, no error | Stopped by a bus error |
+|---|---|---|---|---|---|
+| internal only | 100 kHz | 7 | 7 | 0 | 0 |
+| internal only | 400 kHz | 11 | 8 | 2 | 1 |
+| 10 kΩ external | 400 kHz | 60 | 60 | 0 | 0 |
+
+In the wrong reads every wrong bit was a 1 read as 0. With the 10 kΩ pull-ups the flash reads at
+about 25 KB/s. Read with `-v` in microsnander all the same: it reads twice and compares, and
+nothing else checks the bytes.
 
 ## I2C engines
 
@@ -80,7 +100,8 @@ rising edges.
   uses it.
 - **Hardware** is the STM32 I2C3. It is strict (bus errors, lost arbitration, busy bus): on the
   Aqara G3 it cannot catch the ISP at power-on and reports bus errors at 0x59–0x5B, but once the
-  ISP bridge is on it reads the flash fastest (~16 KB/s at 400 kHz).
+  ISP bridge is on it reads the flash fastest (~16 KB/s at 400 kHz with the internal pull-ups,
+  ~25 KB/s with 10 kΩ external ones; 400 kHz needs them, see [Pull-ups](#pull-ups)).
 
 The engine is chosen in the menu (**Engine**); the protocol's SPEED codes keep their meaning per
 engine, see [PROTOCOL.md](PROTOCOL.md).
