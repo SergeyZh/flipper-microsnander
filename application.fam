@@ -1,11 +1,11 @@
 App(
-    appid="i2c_bridge",
-    name="I2C Bridge",
+    appid="microsnander",
+    name="microsnander",
     apptype=FlipperAppType.EXTERNAL,
-    entry_point="i2c_bridge_app",
+    entry_point="microsnander_app",
     stack_size=2 * 1024,
     fap_category="GPIO",
     fap_version="1.0",
-    fap_icon="i2c_bridge.png",
-    fap_description="USB to I2C bridge for microsnander (SigmaStar ISP)",
+    fap_icon="microsnander.png",
+    fap_description="Programmer for microsnander: USB to I2C (SigmaStar ISP)",
 )

@@ -1,6 +1,6 @@
 # Flipper I2C bridge protocol, version 1
 
-The Flipper Zero app ("I2C Bridge", repo ~/IdeaProjects/flipper-i2c-bridge) turns the Flipper
+The Flipper Zero app ("microsnander", repo ~/IdeaProjects/flipper-microsnander) turns the Flipper
 into a USB→I2C master for microsnander (`-P flipper`), first of all for the SigmaStar ISP
 (`-m sigmastar`, bridge at 0x49, debug port 0x59).
 
@@ -23,7 +23,7 @@ Status: 0 OK · 1 NACK (the address or a data byte was not acknowledged) · 2 ba
 (unknown cmd, wrong length, over the limit) · 3 bus error / timeout · 4 unsupported.
 
 A host that gets anything else (for example the CLI banner/prompt of a Flipper with the app not
-running) must say so plainly: "start the I2C Bridge app on the Flipper".
+running) must say so plainly: "start the microsnander app on the Flipper".
 
 ## Commands
 

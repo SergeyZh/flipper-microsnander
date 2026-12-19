@@ -52,7 +52,7 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
     char line[40];
 
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 0, 9, "I2C Bridge");
+    canvas_draw_str(canvas, 0, 9, "microsnander");
     canvas_set_font(canvas, FontSecondary);
     const char* usb = !st->usb_connected ? "USB: off" : st->usb_port_open ? "USB: open" : "USB: on";
     canvas_draw_str_aligned(canvas, 128, 9, AlignRight, AlignBottom, usb);
@@ -83,7 +83,7 @@ static void draw_menu(Canvas* canvas, const BridgeState* st, uint8_t index) {
     char speed[32];
 
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 0, 9, "I2C Bridge: menu");
+    canvas_draw_str(canvas, 0, 9, "microsnander: menu");
     canvas_set_font(canvas, FontSecondary);
 
     snprintf(engine, sizeof(engine), "Engine: < %s >", bridge_engine_name(st->engine));
@@ -268,7 +268,7 @@ static bool handle_input(App* app, const InputEvent* input) {
     return true;
 }
 
-int32_t i2c_bridge_app(void* p) {
+int32_t microsnander_app(void* p) {
     UNUSED(p);
     App* app = malloc(sizeof(App));
     app->screen = ScreenStatus;

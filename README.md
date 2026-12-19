@@ -1,7 +1,7 @@
 [![en](https://img.shields.io/badge/lang-en-blue.svg)](README.md)
 [![ru](https://img.shields.io/badge/lang-ru-green.svg)](README.ru.md)
 
-# I2C Bridge for Flipper Zero
+# microsnander programmer for Flipper Zero
 
 A Flipper Zero app (FAP) that turns the Flipper into a USB → I2C master for
 [microsnander](https://github.com/OpenIPC/microsnander)'s `-P flipper` programmer, first of all to
@@ -43,13 +43,13 @@ export UFBT_HOME=$PWD/.ufbt          # keep the SDK and toolchain inside the rep
 .venv/bin/ufbt update --hw-target f7 \
   --url=https://github.com/Next-Flip/Momentum-Firmware/releases/download/mntm-011/flipper-z-f7-sdk-mntm-011.zip
 
-.venv/bin/ufbt            # build: dist/i2c_bridge.fap
+.venv/bin/ufbt            # build: dist/microsnander.fap
 .venv/bin/ufbt launch     # upload to /ext/apps/GPIO/ and start it over USB
 ```
 
 `ufbt launch` ends with `Device not configured`: the app reconnects USB when it starts, which is
-expected. Instead of `ufbt launch` you can copy `dist/i2c_bridge.fap` to `apps/GPIO/` on the SD
-card (qFlipper or a card reader). The app is then under **Apps → GPIO → I2C Bridge**.
+expected. Instead of `ufbt launch` you can copy `dist/microsnander.fap` to `apps/GPIO/` on the SD
+card (qFlipper or a card reader). The app is then under **Apps → GPIO → microsnander**.
 
 ## Wiring to a SigmaStar board
 
@@ -112,8 +112,8 @@ The `-P flipper` programmer comes with the microsnander fork
 [SergeyZh/microsnander](https://github.com/SergeyZh/microsnander/tree/flipper), branch `flipper`
 (offered to OpenIPC/microsnander as a pull request).
 
-1. Start **I2C Bridge** on the Flipper. The main screen shows the pins, the engine and speed, the counters
-   and `USB: off / on / open` (open = a host program has the port open).
+1. Start the **microsnander** app on the Flipper. The main screen shows the pins, the engine and
+   speed, the counters and `USB: off / on / open` (open = a host program has the port open).
 2. Board that boots normally (Aqara G3, SSC336Q): its console echoes the clock and blocks the
    ISP once the boot loader runs, so the ISP has to be enabled within a few ms of power-on.
    With the board powered off, press **OK** (menu) → **SigmaStar: start at power-on**. Wait for

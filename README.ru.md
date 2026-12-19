@@ -1,7 +1,7 @@
 [![en](https://img.shields.io/badge/lang-en-blue.svg)](README.md)
 [![ru](https://img.shields.io/badge/lang-ru-green.svg)](README.ru.md)
 
-# I2C Bridge для Flipper Zero
+# Программатор microsnander для Flipper Zero
 
 Приложение (FAP) для Flipper Zero, которое превращает Flipper в USB → I2C мастер для
 программатора `-P flipper` в [microsnander](https://github.com/OpenIPC/microsnander), прежде всего чтобы читать и писать SPI NAND на SoC
@@ -41,14 +41,14 @@ export UFBT_HOME=$PWD/.ufbt          # SDK и тулчейн внутри реп
 .venv/bin/ufbt update --hw-target f7 \
   --url=https://github.com/Next-Flip/Momentum-Firmware/releases/download/mntm-011/flipper-z-f7-sdk-mntm-011.zip
 
-.venv/bin/ufbt            # сборка: dist/i2c_bridge.fap
+.venv/bin/ufbt            # сборка: dist/microsnander.fap
 .venv/bin/ufbt launch     # загрузить в /ext/apps/GPIO/ и запустить по USB
 ```
 
 `ufbt launch` заканчивается ошибкой `Device not configured`: при запуске приложение
 переподключает USB, так и должно быть. Вместо `ufbt launch` можно скопировать
-`dist/i2c_bridge.fap` в `apps/GPIO/` на SD-карте (qFlipper или кардридер). Приложение
-появится в **Apps → GPIO → I2C Bridge**.
+`dist/microsnander.fap` в `apps/GPIO/` на SD-карте (qFlipper или кардридер). Приложение
+появится в **Apps → GPIO → microsnander**.
 
 ## Подключение к плате SigmaStar
 
@@ -111,8 +111,8 @@ ISP SigmaStar висит на выводах UART-консоли: TX платы 
 [SergeyZh/microsnander](https://github.com/SergeyZh/microsnander/tree/flipper), ветка `flipper`
 (предложен в OpenIPC/microsnander как pull request).
 
-1. Запустите на Flipper **I2C Bridge**. На главном экране — выводы, движок и скорость, счётчики и
-   `USB: off / on / open` (open — порт открыт программой на хосте).
+1. Запустите на Flipper приложение **microsnander**. На главном экране — выводы, движок и
+   скорость, счётчики и `USB: off / on / open` (open — порт открыт программой на хосте).
 2. Плата, которая загружается как обычно (Aqara G3, SSC336Q): когда загрузчик запущен, её
    консоль повторяет такты и мешает ISP, поэтому ISP нужно включить в первые миллисекунды после
    подачи питания. При выключенной плате нажмите **OK** (меню) → **SigmaStar: start at

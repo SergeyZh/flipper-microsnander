@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test of the Flipper Zero "I2C Bridge" app over USB (protocol v1, see PROTOCOL.md).
+"""Smoke test of the Flipper Zero "microsnander" app over USB (protocol v1, see PROTOCOL.md).
 
 Runs HELLO, SPEED, a scan of 0x00-0x7F with the address probe (READ n=0), STATE and a few
 malformed requests that must come back as "bad request".
@@ -25,7 +25,7 @@ SPEED_NAMES = {0: "~20 kHz bit-bang / 20 kHz hardware",
                2: "~100 kHz bit-bang / 400 kHz hardware"}
 TIMEOUT = 1.0
 
-APP_NOT_RUNNING = "start the I2C Bridge app on the Flipper"
+APP_NOT_RUNNING = "start the microsnander app on the Flipper"
 
 
 class BridgeError(Exception):
