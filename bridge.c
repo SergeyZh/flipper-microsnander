@@ -99,6 +99,7 @@ struct Bridge {
     I2C_TypeDef* i2c;
     FuriHalSerialHandle* uart;
     FuriStreamBuffer* uart_rx;
+    volatile uint64_t uart_rx_bytes; /* updated in the UART RX interrupt */
 
     uint8_t rx[2 + 255];
     size_t rx_len;
@@ -402,12 +403,17 @@ static void uart_rx_callback(
     UNUSED(event);
     Bridge* b = context;
     uint8_t data[CDC_DATA_SZ];
+    size_t received = 0;
     while(available) {
         size_t len = furi_hal_serial_dma_rx(uart, data, MIN(available, sizeof(data)));
         if(!len) break;
         furi_stream_buffer_send(b->uart_rx, data, len, 0);
         available -= len;
+        received += len;
     }
+    FURI_CRITICAL_ENTER();
+    b->uart_rx_bytes += received;
+    FURI_CRITICAL_EXIT();
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
 }
 
@@ -474,6 +480,9 @@ static void uart_bridge(Bridge* b, bool read_usb) {
         int32_t len = furi_hal_cdc_receive(I2CB_CDC_CH, data, sizeof(data));
         if(len > 0) {
             furi_hal_serial_tx(b->uart, data, len);
+            furi_mutex_acquire(b->mutex, FuriWaitForever);
+            b->st.uart_tx_bytes += len;
+            furi_mutex_release(b->mutex);
             /* Process at most one USB packet before checking menu/stop events again. */
             furi_thread_flags_set(furi_thread_get_id(b->thread), EvtCdcRx);
         }
@@ -868,6 +877,9 @@ void bridge_get_state(Bridge* b, BridgeState* state) {
     furi_mutex_acquire(b->mutex, FuriWaitForever);
     *state = b->st;
     furi_mutex_release(b->mutex);
+    FURI_CRITICAL_ENTER();
+    state->uart_rx_bytes = b->uart_rx_bytes;
+    FURI_CRITICAL_EXIT();
     state->usb_connected = b->usb_connected;
     state->usb_port_open = b->usb_port_open;
 }

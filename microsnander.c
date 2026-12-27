@@ -4,6 +4,8 @@
 #include <gui/gui.h>
 #include <gui/elements.h>
 #include <input/input.h>
+#include <notification/notification_messages.h>
+#include <power/power_service/power.h>
 
 typedef enum {
     ScreenStatus,
@@ -49,19 +51,83 @@ static const char* st_name(uint8_t status) {
     }
 }
 
+static void draw_uart_counter(
+    Canvas* canvas, int32_t y, const char* label, const char* pin, uint64_t bytes) {
+    char text[sizeof("18 446 744 073 709 551 615")];
+    char* end = text + sizeof(text) - 1;
+    char* digits = end;
+    *digits = '\0';
+    size_t group = 0;
+    do {
+        *--digits = (char)('0' + bytes % 10);
+        bytes /= 10;
+        if(bytes && ++group == 3) {
+            *--digits = ' ';
+            group = 0;
+        }
+    } while(bytes);
+
+    const int32_t left = 0;
+    const int32_t right = 128;
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, left, y, label);
+    int32_t pin_x = left + 1 + canvas_string_width(canvas, label);
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str(canvas, pin_x, y, pin);
+    uint16_t column_width = right - pin_x - canvas_string_width(canvas, pin) - 2;
+
+    canvas_set_font(canvas, FontPrimary);
+    if(canvas_string_width(canvas, digits) > column_width) {
+        canvas_set_font(canvas, FontSecondary);
+    }
+    if(canvas_string_width(canvas, digits) <= column_width) {
+        canvas_draw_str_aligned(canvas, right, y, AlignRight, AlignBottom, digits);
+        return;
+    }
+
+    /* Compact 3×7 digits keep the entire 64-bit total in the right column. */
+    static const uint8_t glyphs[][7] = {
+        {7, 5, 5, 5, 5, 5, 7}, /* 0 */
+        {2, 3, 2, 2, 2, 2, 3}, /* 1 */
+        {7, 4, 4, 7, 1, 1, 7}, /* 2 */
+        {7, 4, 4, 7, 4, 4, 7}, /* 3 */
+        {5, 5, 5, 7, 4, 4, 4}, /* 4 */
+        {7, 1, 1, 7, 4, 4, 7}, /* 5 */
+        {7, 1, 1, 7, 5, 5, 7}, /* 6 */
+        {7, 4, 4, 2, 2, 1, 1}, /* 7 */
+        {7, 5, 5, 7, 5, 5, 7}, /* 8 */
+        {7, 5, 5, 7, 4, 4, 7}, /* 9 */
+    };
+    int32_t x = right + 1;
+    while(end != digits) {
+        char digit = *--end;
+        if(digit == ' ') {
+            x--;
+        } else {
+            uint8_t width = digit == '1' ? 2 : 3;
+            x -= width + 1;
+            canvas_draw_xbm(canvas, x, y - 7, width, 7, glyphs[digit - '0']);
+        }
+    }
+}
+
 static void draw_status(Canvas* canvas, const BridgeState* st) {
     char line[40];
 
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 0, 9, "microsnander");
+    canvas_draw_str(canvas, st->console ? 2 : 0, 9, st->console ? "UART console" : "microsnander");
     canvas_set_font(canvas, FontSecondary);
     const char* usb = !st->usb_connected ? "USB: off" : st->usb_port_open ? "USB: open" : "USB: on";
     canvas_draw_str_aligned(canvas, 128, 9, AlignRight, AlignBottom, usb);
 
     if(st->console) {
-        canvas_draw_str(canvas, 0, 19, "RX pin 15 TX pin 16 GND 18");
-        snprintf(line, sizeof(line), "UART: %lu 8N1", BRIDGE_UART_BAUD);
-        canvas_draw_str(canvas, 0, 29, line);
+        snprintf(line, sizeof(line), "%lu 8N1", BRIDGE_UART_BAUD);
+        canvas_draw_str(canvas, 2, 20, line);
+        canvas_draw_str_aligned(canvas, 128, 20, AlignRight, AlignBottom, "Bytes");
+        canvas_draw_line(canvas, 2, 24, 125, 24);
+        draw_uart_counter(canvas, 36, "TX:", "Pin 16", st->uart_tx_bytes);
+        draw_uart_counter(canvas, 50, "RX:", "Pin 15", st->uart_rx_bytes);
+        canvas_set_font(canvas, FontSecondary);
         elements_button_center(canvas, "Menu");
         return;
     }
@@ -304,9 +370,24 @@ int32_t microsnander_app(void* p) {
     view_port_input_callback_set(app->view_port, input_callback, app);
     app->gui = furi_record_open(RECORD_GUI);
     gui_add_view_port(app->gui, app->view_port, GuiLayerFullscreen);
+    NotificationApp* notification = furi_record_open(RECORD_NOTIFICATION);
+    Power* power = furi_record_open(RECORD_POWER);
 
     bool running = true;
+    bool backlight_forced = false;
     while(running) {
+        PowerInfo power_info;
+        power_get_info(power, &power_info);
+        /* Physical USB power stays present when CDC re-enumerates between modes. */
+        bool usb_power = power_info.voltage_vbus > 0.0f && !power_info.is_otg_enabled;
+        if(usb_power != backlight_forced) {
+            notification_message(
+                notification,
+                usb_power ? &sequence_display_backlight_enforce_on :
+                            &sequence_display_backlight_enforce_auto);
+            backlight_forced = usb_power;
+        }
+
         AppEvent event;
         if(furi_message_queue_get(app->queue, &event, 200) == FuriStatusOk) {
             if(event.type == AppEventExit) {
@@ -318,6 +399,11 @@ int32_t microsnander_app(void* p) {
         view_port_update(app->view_port);
     }
 
+    if(backlight_forced) {
+        notification_message_block(notification, &sequence_display_backlight_enforce_auto);
+    }
+    furi_record_close(RECORD_POWER);
+    furi_record_close(RECORD_NOTIFICATION);
     gui_remove_view_port(app->gui, app->view_port);
     furi_record_close(RECORD_GUI);
     view_port_free(app->view_port);

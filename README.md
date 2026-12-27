@@ -86,6 +86,8 @@ same three wires and any 10 kΩ I2C pull-ups connected.
 Once the USB serial port reappears, open it in a terminal at **115200 baud, 8N1**, with flow
 control disabled. You can read the board's boot log and type into its console. For example,
 run `picocom --baud 115200 /dev/cu.usbmodemflip_XXXX1` on macOS, using the port for your Flipper.
+The **TX** and **RX** counters show bytes sent and received by the Flipper's UART since the app
+started. The display backlight stays on while the app runs on USB power.
 
 Close the terminal and select **Mode** again to return to **I2C**. USB reconnects on each switch.
 **SigmaStar: start at power-on** also switches directly from UART to bit-bang I2C before probing

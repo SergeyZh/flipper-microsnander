@@ -41,6 +41,8 @@ typedef struct {
     /* Bridge */
     bool console;
     bool uart_busy;
+    uint64_t uart_tx_bytes;
+    uint64_t uart_rx_bytes;
     BridgeEngine engine; /* selected in the menu; the SigmaStar start always uses bit-bang */
     uint8_t speed;
     uint32_t xfers; /* WRITE/READ transactions over USB */
