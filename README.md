@@ -150,11 +150,12 @@ The `-P flipper` programmer comes with the microsnander fork
 2. Board that boots normally (Aqara G3, SSC336Q): its console echoes the clock and blocks the
    ISP once the boot loader runs, so the ISP has to be enabled within a few ms of power-on.
    With the board powered off, press **OK** (menu) → **SigmaStar: start at power-on**. Wait for
-   `Power the board ON now` (0x49 silent for 300 ms), then power the board on. The app polls
+   `Turn board ON now` (0x49 silent for 300 ms), then power the board on. The app polls
    0x49 every ~0.2 ms (back to back at the slower speeds) and runs the start sequence using
    bit-bang at the current speed code. On success it restores the selected engine and returns
-   to the I2C screen with **ISP OK**. On failure it shows the result of each step. **Back**
-   cancels the wait.
+   to the I2C screen with **ISP OK**. On failure it summarizes the debug port, bridge and flash
+   ID results. Press **OK** to retry or **Right** for step-by-step details. **Back** cancels the
+   wait.
 3. Once **ISP OK** appears, run microsnander on the host, for example:
 
    ```sh

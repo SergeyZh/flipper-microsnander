@@ -107,7 +107,8 @@ start the bridge within a few ms of power-on, before the IPL prints. The app has
    - 0x49 WRITE "MSTAR"
    - check: 0x49 WRITE 10 9F 00; 0x49 WRITE 11; 0x49 READ 2 (the G3 gives 2C 24); 0x49 WRITE 12
 3. restores the selected engine. On success it sets isp_started = 1 and returns to the I2C status
-   screen; on failure it shows the step results and the flash ID.
+   screen. On failure it shows the debug port, bridge and flash ID results, with the individual
+   step results under **Details** (Right).
 
 A valid USB WRITE or READ, including an address probe, ends the power-on wait and restores the
 selected engine before touching the bus. The app then shows the I2C status screen. The wait

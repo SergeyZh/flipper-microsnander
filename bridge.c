@@ -35,7 +35,6 @@
 #define SS_BRIDGE_ADDR    0x49
 #define SS_DEBUG_ADDR     0x59
 #define SS_POLL_PERIOD_US 200
-#define SS_SILENCE_MS     300
 #define SS_XFER_TIMEOUT_US 20000
 
 /* I2C3 runs from PCLK1 = 64 MHz (furi_hal_i2c_config.c, furi_hal_clock.c). The I2C handle keeps
@@ -94,6 +93,7 @@ struct Bridge {
     volatile BridgeEngine engine_req;
     volatile bool console_req;
     volatile uint32_t ss_attempt_req;
+    volatile bool ss_starting;
     BridgeEngine active; /* engine the pins are set up for; BridgeEngineCount: no I2C engine */
     BridgeExitCallback exit_cb;
     void* exit_ctx;
@@ -668,7 +668,6 @@ typedef struct {
 #define SS_R(a, n) {.addr = (a), .read_len = (n), .len = 0, .data = NULL}
 
 #define SS_STEP_REG 10 /* 0x59 READ 1 */
-#define SS_STEP_ID  16 /* 0x49 READ 2 */
 
 static const SsStep ss_steps[SS_STEP_COUNT] = {
     SS_W(SS_DEBUG_ADDR, 'S', 'E', 'R', 'D', 'B'),
@@ -692,6 +691,7 @@ static const SsStep ss_steps[SS_STEP_COUNT] = {
 };
 
 static void ss_run(Bridge* b) {
+    b->ss_starting = true;
     uint8_t status[SS_STEP_COUNT];
     uint8_t reg = 0;
     uint8_t id[2] = {0, 0};
@@ -722,6 +722,7 @@ static void ss_run(Bridge* b) {
     b->st.ss_phase = id_ok ? SsPhaseReady : SsPhaseFailed;
     if(id_ok) b->st.isp_started = true;
     furi_mutex_release(b->mutex);
+    b->ss_starting = false;
 
     FURI_LOG_I(
         TAG,
@@ -911,6 +912,7 @@ void bridge_get_state(Bridge* b, BridgeState* state) {
     FURI_CRITICAL_EXIT();
     state->usb_connected = b->usb_connected;
     state->usb_port_open = b->usb_port_open;
+    state->ss_starting = b->ss_starting;
 }
 
 void bridge_set_speed(Bridge* b, uint8_t speed) {

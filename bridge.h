@@ -48,6 +48,9 @@ typedef enum {
 } SsPhase;
 
 #define SS_STEP_COUNT 18
+#define SS_STEP_BRIDGE 13 /* first command to 0x49 */
+#define SS_STEP_ID     16 /* read flash ID from 0x49 */
+#define SS_SILENCE_MS  300
 
 typedef struct {
     /* USB */
@@ -71,6 +74,7 @@ typedef struct {
     /* SigmaStar start */
     SsPhase ss_phase;
     uint32_t ss_attempt; /* arm request already processed by the worker */
+    bool ss_starting; /* the power-on sequence is running */
     bool ss_answering; /* 0x49 answered the last probe */
     uint32_t ss_silent_ms; /* how long 0x49 has been silent */
     uint32_t ss_polls_per_s;

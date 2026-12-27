@@ -7,6 +7,11 @@ dist/
 .env
 *.sconsign*
 
+# Local workspace
+/.bb/
+/.idea/
+*.iml
+
 # Python
 .venv/
 __pycache__/
