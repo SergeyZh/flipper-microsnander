@@ -4,6 +4,8 @@
 #include <furi_hal_usb_cdc.h>
 #include <cli/cli_vcp.h>
 #include <stm32wbxx_ll_i2c.h>
+#include <stm32wbxx_ll_lpuart.h>
+#include <stm32wbxx_ll_rcc.h>
 
 #define TAG "I2cBridge"
 
@@ -20,6 +22,7 @@
 #define TX_TIMEOUT_MS  100
 #define XFER_TIMEOUT_US 100000
 #define RX_POLL_MS     50 /* reading the endpoint without an rx event, see bridge_worker */
+#define UART_RX_BUFFER_SIZE 1024
 
 #define CMD_HELLO 0x01
 #define CMD_SPEED 0x02
@@ -72,11 +75,13 @@ typedef enum {
     EvtSsArm = (1 << 5),
     EvtSsCancel = (1 << 6),
     EvtEngine = (1 << 7),
+    EvtMode = (1 << 8),
+    EvtUartRx = (1 << 9),
 } BridgeEvt;
 
 #define EVT_ALL                                                                          \
     (EvtStop | EvtCdcRx | EvtCdcTxDone | EvtUsbState | EvtSpeed | EvtSsArm | EvtSsCancel | \
-     EvtEngine)
+     EvtEngine | EvtMode | EvtUartRx)
 
 struct Bridge {
     FuriThread* thread;
@@ -87,10 +92,13 @@ struct Bridge {
     volatile bool usb_port_open;
     volatile uint8_t speed_req;
     volatile BridgeEngine engine_req;
-    BridgeEngine active; /* engine the pins are set up for; BridgeEngineCount: none yet */
+    volatile bool console_req;
+    BridgeEngine active; /* engine the pins are set up for; BridgeEngineCount: no I2C engine */
     BridgeExitCallback exit_cb;
     void* exit_ctx;
     I2C_TypeDef* i2c;
+    FuriHalSerialHandle* uart;
+    FuriStreamBuffer* uart_rx;
 
     uint8_t rx[2 + 255];
     size_t rx_len;
@@ -387,6 +395,97 @@ static void usb_send(Bridge* b, uint8_t* data, size_t len) {
     }
 }
 
+/* ---------------------------------------------------------------- UART console */
+
+static void uart_rx_callback(
+    FuriHalSerialHandle* uart, FuriHalSerialRxEvent event, size_t available, void* context) {
+    UNUSED(event);
+    Bridge* b = context;
+    uint8_t data[CDC_DATA_SZ];
+    while(available) {
+        size_t len = furi_hal_serial_dma_rx(uart, data, MIN(available, sizeof(data)));
+        if(!len) break;
+        furi_stream_buffer_send(b->uart_rx, data, len, 0);
+        available -= len;
+    }
+    furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
+}
+
+static bool uart_start(Bridge* b) {
+    /* Keep the serial lease until app exit. The firmware may turn the pins back into an
+     * expansion port or a logging UART on release. */
+    if(!b->uart) b->uart = furi_hal_serial_control_acquire(FuriHalSerialIdLpuart);
+    if(!b->uart) return false;
+
+    LL_I2C_Disable(b->i2c);
+    b->active = BridgeEngineCount;
+    furi_hal_bus_enable(FuriHalBusLPUART1);
+    LL_RCC_SetLPUARTClockSource(LL_RCC_LPUART1_CLKSOURCE_PCLK1);
+    /* The standard HAL init enables TX on PC1. Configure SWAP before enabling the UART so
+     * PC1, wired to the board's TX, is never driven. The I2C lease keeps PCLK1 at 64 MHz. */
+    LL_LPUART_SetTXRXSwap(LPUART1, LL_LPUART_TXRX_SWAPPED);
+    LL_LPUART_ConfigCharacter(
+        LPUART1, LL_LPUART_DATAWIDTH_8B, LL_LPUART_PARITY_NONE, LL_LPUART_STOPBITS_1);
+    LL_LPUART_SetTransferDirection(LPUART1, LL_LPUART_DIRECTION_TX_RX);
+    LL_LPUART_SetBaudRate(LPUART1, 64000000UL, LL_LPUART_PRESCALER_DIV1, BRIDGE_UART_BAUD);
+    LL_LPUART_EnableFIFO(LPUART1);
+    furi_hal_gpio_init_ex(
+        BB_SDA, GpioModeAltFunctionPushPull, GpioPullUp, GpioSpeedLow, GpioAltFn8LPUART1);
+    furi_hal_gpio_init_ex(
+        BB_SCL, GpioModeAltFunctionPushPull, GpioPullUp, GpioSpeedLow, GpioAltFn8LPUART1);
+    furi_stream_buffer_reset(b->uart_rx);
+    furi_hal_serial_dma_rx_start(b->uart, uart_rx_callback, b, false);
+    furi_hal_serial_resume(b->uart);
+    return true;
+}
+
+static void uart_stop(Bridge* b) {
+    furi_hal_serial_dma_rx_stop(b->uart);
+    furi_hal_serial_tx_wait_complete(b->uart);
+    furi_hal_gpio_init(BB_SCL, GpioModeAnalog, GpioPullNo, GpioSpeedLow);
+    furi_hal_gpio_init(BB_SDA, GpioModeAnalog, GpioPullNo, GpioSpeedLow);
+    furi_hal_serial_suspend(b->uart);
+    furi_hal_bus_disable(FuriHalBusLPUART1);
+}
+
+static void set_console(Bridge* b, bool console) {
+    if(b->st.console == console) return;
+
+    bool busy = console && !uart_start(b);
+    if(!console) {
+        uart_stop(b);
+        engine_activate(b, b->st.engine);
+    }
+    furi_mutex_acquire(b->mutex, FuriWaitForever);
+    b->st.uart_busy = busy;
+    b->st.console = console && !busy;
+    furi_mutex_release(b->mutex);
+
+    if(!busy) {
+        /* Discard any queued host bytes before the endpoint starts speaking the other protocol. */
+        b->rx_len = 0;
+        furi_hal_usb_reinit();
+    }
+}
+
+static void uart_bridge(Bridge* b, bool read_usb) {
+    uint8_t data[CDC_DATA_SZ];
+    if(read_usb) {
+        int32_t len = furi_hal_cdc_receive(I2CB_CDC_CH, data, sizeof(data));
+        if(len > 0) {
+            furi_hal_serial_tx(b->uart, data, len);
+            /* Process at most one USB packet before checking menu/stop events again. */
+            furi_thread_flags_set(furi_thread_get_id(b->thread), EvtCdcRx);
+        }
+    }
+
+    size_t len = furi_stream_buffer_receive(b->uart_rx, data, sizeof(data), 0);
+    if(len && b->usb_connected) usb_send(b, data, len);
+    if(!furi_stream_buffer_is_empty(b->uart_rx)) {
+        furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
+    }
+}
+
 /* ---------------------------------------------------------------- Protocol */
 
 static void count_xfer(Bridge* b, uint8_t status) {
@@ -410,7 +509,7 @@ static void set_engine(Bridge* b, BridgeEngine engine) {
     b->st.engine = engine;
     furi_mutex_release(b->mutex);
     /* while waiting for the SigmaStar power-on the pins stay on bit-bang */
-    if(b->st.ss_phase != SsPhaseWaiting) engine_activate(b, engine);
+    if(!b->st.console && b->st.ss_phase != SsPhaseWaiting) engine_activate(b, engine);
 }
 
 /** Handles one complete request, returns true if the app should exit. */
@@ -659,7 +758,7 @@ static int32_t bridge_worker(void* context) {
      * Reconnecting resets the endpoints; the host sees the port re-appear. */
     if(I2CB_CDC_CH == 0) furi_hal_usb_reinit();
 
-    /* I2C: held for the whole run, so the pins never float between transactions */
+    /* Keep the I2C lease across UART mode to reserve the shared pins and keep PCLK1 stable. */
     furi_hal_i2c_acquire(&furi_hal_i2c_handle_external);
     b->active = BridgeEngineCount;
     engine_activate(b, b->st.engine);
@@ -679,7 +778,10 @@ static int32_t bridge_worker(void* context) {
         }
         if(events & EvtSpeed) set_speed(b, b->speed_req);
         if(events & EvtEngine) set_engine(b, b->engine_req);
-        if(events & EvtSsArm) ss_arm(b);
+        if(events & EvtSsArm) {
+            set_console(b, false);
+            ss_arm(b);
+        }
         if(events & EvtSsCancel) {
             furi_mutex_acquire(b->mutex, FuriWaitForever);
             if(b->st.ss_phase == SsPhaseWaiting) {
@@ -693,11 +795,17 @@ static int32_t bridge_worker(void* context) {
             }
             furi_mutex_release(b->mutex);
         }
-        /* also read now and then without an rx event: a lost event must not wedge the channel */
-        if((events & EvtCdcRx) || furi_get_tick() - last_rx_poll >= RX_POLL_MS) {
-            usb_receive(b);
-            last_rx_poll = furi_get_tick();
+        if((events & EvtMode) && b->st.ss_phase != SsPhaseWaiting) {
+            set_console(b, b->console_req);
         }
+        /* also read now and then without an rx event: a lost event must not wedge the channel */
+        bool read_usb = (events & EvtCdcRx) || furi_get_tick() - last_rx_poll >= RX_POLL_MS;
+        if(read_usb) last_rx_poll = furi_get_tick();
+        if(b->st.console) {
+            uart_bridge(b, read_usb);
+            continue;
+        }
+        if(read_usb) usb_receive(b);
         if(b->rx_len && furi_get_tick() - b->rx_tick >= REQ_TIMEOUT_MS) {
             FURI_LOG_W(TAG, "dropped %u bytes of a partial request", b->rx_len);
             b->rx_len = 0;
@@ -713,9 +821,9 @@ static int32_t bridge_worker(void* context) {
         }
     }
 
-    /* I2C: release disables I2C3 and puts PC0/PC1 back to analog without pull-ups, whichever
-     * engine had them */
+    if(b->st.console) uart_stop(b);
     furi_hal_i2c_release(&furi_hal_i2c_handle_external);
+    if(b->uart) furi_hal_serial_control_release(b->uart);
 
     /* USB: give the channel back to the CLI */
     furi_hal_cdc_set_callbacks(I2CB_CDC_CH, NULL, NULL);
@@ -735,6 +843,7 @@ Bridge* bridge_start(BridgeExitCallback exit_cb, void* context) {
     memset(b, 0, sizeof(Bridge));
     b->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     b->tx_sem = furi_semaphore_alloc(1, 1);
+    b->uart_rx = furi_stream_buffer_alloc(UART_RX_BUFFER_SIZE, 1);
     b->exit_cb = exit_cb;
     b->exit_ctx = context;
     b->i2c = furi_hal_i2c_handle_external.bus->i2c;
@@ -749,6 +858,7 @@ void bridge_stop(Bridge* b) {
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtStop);
     furi_thread_join(b->thread);
     furi_thread_free(b->thread);
+    furi_stream_buffer_free(b->uart_rx);
     furi_semaphore_free(b->tx_sem);
     furi_mutex_free(b->mutex);
     free(b);
@@ -772,6 +882,11 @@ void bridge_set_engine(Bridge* b, BridgeEngine engine) {
     furi_check(engine < BridgeEngineCount);
     b->engine_req = engine;
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtEngine);
+}
+
+void bridge_set_console(Bridge* b, bool console) {
+    b->console_req = console;
+    furi_thread_flags_set(furi_thread_get_id(b->thread), EvtMode);
 }
 
 void bridge_ss_arm(Bridge* b) {

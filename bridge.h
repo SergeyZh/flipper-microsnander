@@ -15,6 +15,7 @@ typedef enum {
  * 400 kHz (see bridge_speed_khz). */
 #define BRIDGE_SPEED_COUNT   3
 #define BRIDGE_SPEED_DEFAULT 1
+#define BRIDGE_UART_BAUD     115200UL
 
 /* Statuses of protocol responses and of single I2C transactions */
 #define BRIDGE_ST_OK          0
@@ -38,6 +39,8 @@ typedef struct {
     bool usb_port_open; /* DTR set (display only, the protocol does not depend on it) */
 
     /* Bridge */
+    bool console;
+    bool uart_busy;
     BridgeEngine engine; /* selected in the menu; the SigmaStar start always uses bit-bang */
     uint8_t speed;
     uint32_t xfers; /* WRITE/READ transactions over USB */
@@ -71,6 +74,9 @@ void bridge_get_state(Bridge* bridge, BridgeState* state);
 void bridge_set_speed(Bridge* bridge, uint8_t speed);
 
 void bridge_set_engine(Bridge* bridge, BridgeEngine engine);
+
+/** Switches between USB-to-UART console and the I2C protocol. */
+void bridge_set_console(Bridge* bridge, bool console);
 
 /** Starts waiting for the SigmaStar board's power-on. */
 void bridge_ss_arm(Bridge* bridge);

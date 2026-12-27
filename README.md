@@ -13,6 +13,7 @@ What the app does:
 
 - takes the Flipper's USB serial port (CDC channel 0) from the CLI while it runs and gives it
   back on exit;
+- uses that port as a bidirectional UART console at 115200 baud on the same board wiring;
 - runs single I2C transactions on pins 15/16 (the Flipper's internal pull-ups on) with one of
   two engines: **bit-bang** (default; works like Linux i2c-algo-bit, ~20/50/100 kHz) or the
   STM32 **hardware** I2C (20/100/400 kHz);
@@ -24,10 +25,18 @@ What the app does:
 
 ## Firmware
 
-Tested on Momentum `mntm-011` (API 86.0), built with the SDK of that release. A FAP has to be
-built for the API of the firmware it runs on: build it with the SDK matching your firmware
-(official, Momentum, Unleashed, …). The app only uses the CDC, CLI VCP, I2C and GPIO calls that
-the official firmware has too, but it has not been tried on it.
+The app builds from the same source for both firmware versions below. Each needs its own FAP.
+On official 1.5.1, the loader rejects the Momentum build with `ApiTooOld`.
+
+| Firmware | API | Build target | FAP |
+|---|---|---|---|
+| Official 1.5.1 | 88.2 | `official` | `dist/official-1.5.1/microsnander.fap` |
+| Momentum `mntm-011` | 86.0 | `momentum` | `dist/momentum-mntm-011/microsnander.fap` |
+
+On official 1.5.1, testing covered the USB protocol, return to the CLI, UART boot output and TX
+on pin 16, and switching from UART to SigmaStar power-on start followed by a verified 128 KiB
+NAND read over hardware I2C at 400 kHz. The pull-up measurements below were made on Momentum
+`mntm-011`.
 
 ## Build and install
 
@@ -36,32 +45,52 @@ Needs Python 3 and [ufbt](https://github.com/flipperdevices/flipperzero-ufbt).
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install ufbt pyserial
-export UFBT_HOME=$PWD/.ufbt          # keep the SDK and toolchain inside the repo
-
-# SDK matching the firmware, one of:
-.venv/bin/ufbt update                                    # official release
-.venv/bin/ufbt update --hw-target f7 \
-  --url=https://github.com/Next-Flip/Momentum-Firmware/releases/download/mntm-011/flipper-z-f7-sdk-mntm-011.zip
-
-.venv/bin/ufbt            # build: dist/microsnander.fap
-.venv/bin/ufbt launch     # upload to /ext/apps/GPIO/ and start it over USB
+sh tools/build_fap.sh official
+sh tools/build_fap.sh momentum
 ```
 
-`ufbt launch` ends with `Device not configured`: the app reconnects USB when it starts, which is
-expected. Instead of `ufbt launch` you can copy `dist/microsnander.fap` to `apps/GPIO/` on the SD
-card (qFlipper or a card reader). The app is then under **Apps → GPIO → microsnander**.
+The script downloads the SDK for the selected firmware into `.ufbt/` and writes the FAP to
+the corresponding directory in `dist/`. For a different firmware version, build with its
+matching SDK using `ufbt`.
+
+Copy the matching `microsnander.fap` to `apps/GPIO/` on the SD card with qFlipper or a card reader.
+The app is then under **Apps → GPIO → microsnander**. To upload and launch over USB, set
+`FLIP_PORT` to the intended Flipper's serial port. For example, with the official SDK installed:
+
+```sh
+UFBT_HOME="$PWD/.ufbt/official-1.5.1" FBT_TOOLCHAIN_PATH="$PWD/.ufbt" \
+  .venv/bin/ufbt launch FLIP_PORT=/dev/cu.usbmodemflip_XXXX1
+```
+
+The app reconnects USB on startup, so `ufbt launch` may report `Device not configured`
+after a successful launch.
 
 ## Wiring to a SigmaStar board
 
 The SigmaStar ISP sits on the UART console pins: the board's TX is SDA, its RX is SCL.
 
-| Board | Flipper |
-|---|---|
-| TX | pin 15 (PC1, SDA) |
-| RX | pin 16 (PC0, SCL) |
-| GND | pin 8, 11 or 18 (GND) |
+| Board | Flipper | I2C mode | UART mode |
+|---|---|---|---|
+| TX | pin 15 (PC1) | SDA | Flipper RX |
+| RX | pin 16 (PC0) | SCL | Flipper TX |
+| GND | pin 8, 11 or 18 | GND | GND |
 
-Levels are 3.3 V.
+Both modes use 3.3 V logic.
+
+### UART console
+
+In microsnander, press **OK** to open the menu and select **Mode** to change from **I2C** to
+**UART**. The app swaps LPUART1 TX and RX in hardware to match the wiring above. Keep the
+same three wires and any 10 kΩ I2C pull-ups connected.
+
+Once the USB serial port reappears, open it in a terminal at **115200 baud, 8N1**, with flow
+control disabled. You can read the board's boot log and type into its console. For example,
+run `picocom --baud 115200 /dev/cu.usbmodemflip_XXXX1` on macOS, using the port for your Flipper.
+
+Close the terminal and select **Mode** again to return to **I2C**. USB reconnects on each switch.
+**SigmaStar: start at power-on** also switches directly from UART to bit-bang I2C before probing
+the board. When it finishes or you cancel, the app returns to the selected I2C engine and speed.
+Wait for `Power the board ON now` before powering the board for ISP.
 
 ### Pull-ups
 

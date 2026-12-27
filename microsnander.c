@@ -15,6 +15,7 @@ typedef enum {
     MenuEngine,
     MenuSpeed,
     MenuSigmaStar,
+    MenuMode,
     MenuCount,
 } MenuItem;
 
@@ -57,6 +58,14 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
     const char* usb = !st->usb_connected ? "USB: off" : st->usb_port_open ? "USB: open" : "USB: on";
     canvas_draw_str_aligned(canvas, 128, 9, AlignRight, AlignBottom, usb);
 
+    if(st->console) {
+        canvas_draw_str(canvas, 0, 19, "RX pin 15 TX pin 16 GND 18");
+        snprintf(line, sizeof(line), "UART: %lu 8N1", BRIDGE_UART_BAUD);
+        canvas_draw_str(canvas, 0, 29, line);
+        elements_button_center(canvas, "Menu");
+        return;
+    }
+
     canvas_draw_str(canvas, 0, 19, "SDA pin 15 SCL pin 16 GND 18");
     snprintf(
         line,
@@ -72,8 +81,12 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
         st->xfers,
         st->isp_started ? "started" : "no");
     canvas_draw_str(canvas, 0, 39, line);
-    snprintf(line, sizeof(line), "NACK: %lu  Bus err: %lu", st->nacks, st->bus_errors);
-    canvas_draw_str(canvas, 0, 49, line);
+    if(st->uart_busy) {
+        canvas_draw_str(canvas, 0, 49, "UART pins busy");
+    } else {
+        snprintf(line, sizeof(line), "NACK: %lu  Bus err: %lu", st->nacks, st->bus_errors);
+        canvas_draw_str(canvas, 0, 49, line);
+    }
 
     elements_button_center(canvas, "Menu");
 }
@@ -89,11 +102,16 @@ static void draw_menu(Canvas* canvas, const BridgeState* st, uint8_t index) {
     snprintf(engine, sizeof(engine), "Engine: < %s >", bridge_engine_name(st->engine));
     snprintf(
         speed, sizeof(speed), "Speed: < %lu kHz >", bridge_speed_khz(st->engine, st->speed));
-    const char* items[MenuCount] = {engine, speed, "SigmaStar: start at power-on"};
+    const char* items[MenuCount] = {
+        engine,
+        speed,
+        "SigmaStar: start at power-on",
+        st->console ? "Mode: < UART >" : "Mode: < I2C >",
+    };
     for(uint8_t i = 0; i < MenuCount; i++) {
-        uint8_t y = 14 + i * 13;
+        uint8_t y = 13 + i * 11;
         if(i == index) {
-            canvas_draw_box(canvas, 0, y, 128, 12);
+            canvas_draw_box(canvas, 0, y, 128, 11);
             canvas_set_color(canvas, ColorWhite);
         }
         canvas_draw_str(canvas, 2, y + 9, items[i]);
@@ -253,6 +271,11 @@ static bool handle_input(App* app, const InputEvent* input) {
         } else if(app->menu_index == MenuSigmaStar && key == InputKeyOk) {
             bridge_ss_arm(app->bridge);
             app->screen = ScreenSigmaStar;
+        } else if(app->menu_index == MenuMode && input->type == InputTypeShort) {
+            if(key == InputKeyLeft || key == InputKeyRight || key == InputKeyOk) {
+                bridge_set_console(app->bridge, !st.console);
+                app->screen = ScreenStatus;
+            }
         }
         break;
 

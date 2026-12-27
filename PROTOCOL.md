@@ -6,6 +6,9 @@ into a USB→I2C master for microsnander (`-P flipper`), first of all for the Si
 
 ## Transport
 
+The commands below are available in **I2C** mode. In **UART** mode the same CDC port carries
+raw serial bytes in both directions. The app reconnects USB when switching modes.
+
 - USB CDC ACM of the Flipper, VID:PID 0483:5740, **CDC channel 0** in the single-CDC config.
   While the app runs it takes channel 0 away from the CLI (as the GPIO → USB-UART bridge app
   does for channel 0) and gives it back on exit. Host side: the data interface's two bulk
