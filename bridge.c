@@ -668,6 +668,9 @@ typedef struct {
 #define SS_R(a, n) {.addr = (a), .read_len = (n), .len = 0, .data = NULL}
 
 #define SS_STEP_REG 10 /* 0x59 READ 1 */
+#define SS_STEP_ID_COMMAND 14
+#define SS_STEP_ID_READ_MODE 15
+#define SS_STEP_END 17
 
 static const SsStep ss_steps[SS_STEP_COUNT] = {
     SS_W(SS_DEBUG_ADDR, 'S', 'E', 'R', 'D', 'B'),
@@ -684,11 +687,39 @@ static const SsStep ss_steps[SS_STEP_COUNT] = {
     SS_W(SS_DEBUG_ADDR, 0x34),
     SS_W(SS_DEBUG_ADDR, 0x45),
     SS_W(SS_BRIDGE_ADDR, 'M', 'S', 'T', 'A', 'R'),
-    SS_W(SS_BRIDGE_ADDR, 0x10, 0x9F, 0x00),
-    SS_W(SS_BRIDGE_ADDR, 0x11),
-    SS_R(SS_BRIDGE_ADDR, 2),
-    SS_W(SS_BRIDGE_ADDR, 0x12),
+    [SS_STEP_ID_COMMAND] = SS_W(SS_BRIDGE_ADDR, 0x10, 0x9F, 0x00),
+    [SS_STEP_ID_READ_MODE] = SS_W(SS_BRIDGE_ADDR, 0x11),
+    [SS_STEP_ID] = SS_R(SS_BRIDGE_ADDR, 2),
+    [SS_STEP_END] = SS_W(SS_BRIDGE_ADDR, 0x12),
 };
+
+static uint8_t ss_step_xfer(Bridge* b, const SsStep* step, uint8_t* result) {
+    if(step->read_len) {
+        return xfer(b, step->addr, true, result, step->read_len, SS_XFER_TIMEOUT_US);
+    }
+    return xfer(b, step->addr, false, (uint8_t*)step->data, step->len, SS_XFER_TIMEOUT_US);
+}
+
+static bool ss_flash_id_valid(const uint8_t id[2]) {
+    return !(id[0] == 0xFF && id[1] == 0xFF) && !(id[0] == 0x00 && id[1] == 0x00);
+}
+
+static void ss_detect_isp(Bridge* b) {
+    if(probe(b, SS_BRIDGE_ADDR, SS_XFER_TIMEOUT_US) != BRIDGE_ST_OK) return;
+
+    /* An ACK alone also occurs before ISP starts. Use the existing read-ID sequence. */
+    uint8_t id[2] = {0};
+    bool read_ok = ss_step_xfer(b, &ss_steps[SS_STEP_ID_COMMAND], NULL) == BRIDGE_ST_OK &&
+                   ss_step_xfer(b, &ss_steps[SS_STEP_ID_READ_MODE], NULL) == BRIDGE_ST_OK &&
+                   ss_step_xfer(b, &ss_steps[SS_STEP_ID], id) == BRIDGE_ST_OK;
+    uint8_t end_status = ss_step_xfer(b, &ss_steps[SS_STEP_END], NULL);
+    if(!read_ok || end_status != BRIDGE_ST_OK || !ss_flash_id_valid(id)) return;
+
+    furi_mutex_acquire(b->mutex, FuriWaitForever);
+    b->st.isp_ready = true;
+    furi_mutex_release(b->mutex);
+    FURI_LOG_I(TAG, "SigmaStar ISP already active, flash ID %02X %02X", id[0], id[1]);
+}
 
 static void ss_run(Bridge* b) {
     b->ss_starting = true;
@@ -698,20 +729,14 @@ static void ss_run(Bridge* b) {
     uint32_t start = furi_get_tick();
 
     for(size_t i = 0; i < SS_STEP_COUNT; i++) {
-        const SsStep* s = &ss_steps[i];
-        if(s->read_len) {
-            uint8_t buf[2] = {0, 0};
-            status[i] = xfer(b, s->addr, true, buf, s->read_len, SS_XFER_TIMEOUT_US);
-            if(i == SS_STEP_REG) reg = buf[0];
-            if(i == SS_STEP_ID) memcpy(id, buf, 2);
-        } else {
-            status[i] = xfer(b, s->addr, false, (uint8_t*)s->data, s->len, SS_XFER_TIMEOUT_US);
-        }
+        uint8_t buf[2] = {0, 0};
+        status[i] = ss_step_xfer(b, &ss_steps[i], buf);
+        if(i == SS_STEP_REG) reg = buf[0];
+        if(i == SS_STEP_ID) memcpy(id, buf, 2);
     }
     uint32_t duration = furi_get_tick() - start;
 
-    bool id_ok = status[SS_STEP_ID] == BRIDGE_ST_OK && !(id[0] == 0xFF && id[1] == 0xFF) &&
-                 !(id[0] == 0x00 && id[1] == 0x00);
+    bool id_ok = status[SS_STEP_ID] == BRIDGE_ST_OK && ss_flash_id_valid(id);
 
     engine_activate(b, b->st.engine);
     furi_mutex_acquire(b->mutex, FuriWaitForever);
@@ -720,6 +745,7 @@ static void ss_run(Bridge* b) {
     memcpy(b->st.ss_id, id, 2);
     b->st.ss_duration_ms = duration;
     b->st.ss_phase = id_ok ? SsPhaseReady : SsPhaseFailed;
+    b->st.isp_ready = id_ok;
     if(id_ok) b->st.isp_started = true;
     furi_mutex_release(b->mutex);
     b->ss_starting = false;
@@ -743,6 +769,7 @@ static void ss_arm(Bridge* b, uint32_t attempt) {
     furi_mutex_acquire(b->mutex, FuriWaitForever);
     b->st.ss_attempt = attempt;
     b->st.ss_phase = SsPhaseWaiting;
+    b->st.isp_ready = false;
     b->st.ss_answering = false;
     b->st.ss_silent_ms = 0;
     b->st.ss_polls_per_s = 0;
@@ -800,6 +827,7 @@ static int32_t bridge_worker(void* context) {
     furi_hal_i2c_acquire(&furi_hal_i2c_handle_external);
     b->active = BridgeEngineCount;
     engine_activate(b, b->st.engine);
+    ss_detect_isp(b);
 
     uint32_t last_yield = furi_get_tick();
     uint32_t last_rx_poll = last_yield;

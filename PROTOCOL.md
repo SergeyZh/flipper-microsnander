@@ -114,6 +114,9 @@ A valid USB WRITE or READ, including an address probe, ends the power-on wait an
 selected engine before touching the bus. The app then shows the I2C status screen. The wait
 continues through HELLO, SPEED and STATE.
 
+At app startup, the I2C screen can also show **ISP OK** after a successful flash ID read through
+an already-active bridge. STATE reports success of the on-device power-on sequence.
+
 The bus stays usable over USB after it: microsnander's own attach then sees its MSTAR refused
 ("bridge on already"), ends the command and goes on — that is expected.
 

@@ -175,7 +175,7 @@ static void draw_i2c_status(Canvas* canvas, const BridgeState* st) {
         }
         canvas_draw_str(canvas, 2, 52, line);
     }
-    if(st->isp_started) canvas_draw_str_aligned(canvas, 128, 52, AlignRight, AlignBottom, "ISP OK");
+    if(st->isp_ready) canvas_draw_str_aligned(canvas, 128, 52, AlignRight, AlignBottom, "ISP OK");
 
     snprintf(line, sizeof(line), "NACK %lu%s", MIN(st->nacks, 999UL), st->nacks > 999 ? "+" : "");
     canvas_draw_str(canvas, 0, 63, line);

@@ -146,7 +146,8 @@ The `-P flipper` programmer comes with the microsnander fork
    status. **WRITE** and **READ** count payload bytes from successful USB requests. The line
    below shows the latest write, read or address probe, its address, requested size and result.
    **Active** appears briefly after each bus operation. **NACK** and **ERR** count errors since
-   launch and display up to `999+`.
+   launch and display up to `999+`. At startup the app attempts to read the flash ID through
+   the ISP bridge. If **ISP OK** appears, proceed to step 3.
 2. Board that boots normally (Aqara G3, SSC336Q): its console echoes the clock and blocks the
    ISP once the boot loader runs, so the ISP has to be enabled within a few ms of power-on.
    With the board powered off, press **OK** (menu) → **SigmaStar: start at power-on**. Wait for

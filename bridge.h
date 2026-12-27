@@ -69,7 +69,8 @@ typedef struct {
     BridgeI2cTransfer i2c_last;
     uint32_t nacks;
     uint32_t bus_errors;
-    bool isp_started;
+    bool isp_ready; /* flash ID confirmed at startup or after the latest power-on attempt */
+    bool isp_started; /* an on-device power-on attempt succeeded (protocol STATE) */
 
     /* SigmaStar start */
     SsPhase ss_phase;
