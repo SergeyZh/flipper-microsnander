@@ -45,7 +45,7 @@ running) must say so plainly: "start the microsnander app on the Flipper".
   read and NACKed, the data is dropped; status 0 if the address was ACKed, 1 if not. (A
   zero-length transfer is not used: some controllers report it as done for every address.)
 - WRITE with no data is a bad request (status 2).
-- Default after the app starts: bit-bang engine, speed code 1 (~50 kHz).
+- Default after the app starts: hardware I2C3, speed code 2 (400 kHz).
 - EXIT (0x06) is an addition to version 1 made in the app repo (the version stays 1; a host that
   does not use it is not affected). It lets a script give the port back to the CLI without
   pressing Back on the Flipper. On start and on exit the app reconnects USB, so the port
@@ -59,7 +59,7 @@ running) must say so plainly: "start the microsnander app on the Flipper".
 The app has two I2C engines on the same pins. The engine is chosen in the app's menu, not by the
 protocol; SPEED codes mean different clocks per engine:
 
-| code | bit-bang (default) | hardware (STM32 I2C3) |
+| code | bit-bang | hardware (STM32 I2C3, default) |
 |---|---|---|
 | 0 | ~20 kHz | 20 kHz |
 | 1 | ~50 kHz | 100 kHz |
@@ -106,7 +106,12 @@ start the bridge within a few ms of power-on, before the IPL prints. The app has
    - 0x59 WRITE 34; 0x59 WRITE 45
    - 0x49 WRITE "MSTAR"
    - check: 0x49 WRITE 10 9F 00; 0x49 WRITE 11; 0x49 READ 2 (the G3 gives 2C 24); 0x49 WRITE 12
-3. shows each step's result and the ID on screen; sets isp_started = 1 if the ID is not FF FF/00 00.
+3. restores the selected engine. On success it sets isp_started = 1 and returns to the I2C status
+   screen; on failure it shows the step results and the flash ID.
+
+A valid USB WRITE or READ, including an address probe, ends the power-on wait and restores the
+selected engine before touching the bus. The app then shows the I2C status screen. The wait
+continues through HELLO, SPEED and STATE.
 
 The bus stays usable over USB after it: microsnander's own attach then sees its MSTAR refused
 ("bridge on already"), ends the command and goes on — that is expected.

@@ -38,6 +38,7 @@ typedef struct {
     Bridge* bridge;
     volatile Screen screen;
     volatile uint8_t menu_index;
+    volatile uint32_t ss_attempt;
 } App;
 
 static const char* st_name(uint8_t status) {
@@ -51,8 +52,8 @@ static const char* st_name(uint8_t status) {
     }
 }
 
-static void draw_uart_counter(
-    Canvas* canvas, int32_t y, const char* label, const char* pin, uint64_t bytes) {
+static void draw_byte_counter(
+    Canvas* canvas, int32_t y, const char* label, const char* detail, uint64_t bytes) {
     char text[sizeof("18 446 744 073 709 551 615")];
     char* end = text + sizeof(text) - 1;
     char* digits = end;
@@ -71,10 +72,13 @@ static void draw_uart_counter(
     const int32_t right = 128;
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, left, y, label);
-    int32_t pin_x = left + 1 + canvas_string_width(canvas, label);
-    canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str(canvas, pin_x, y, pin);
-    uint16_t column_width = right - pin_x - canvas_string_width(canvas, pin) - 2;
+    int32_t label_end = left + canvas_string_width(canvas, label);
+    if(detail) {
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str(canvas, label_end + 1, y, detail);
+        label_end += 1 + canvas_string_width(canvas, detail);
+    }
+    uint16_t column_width = right - label_end - 2;
 
     canvas_set_font(canvas, FontPrimary);
     if(canvas_string_width(canvas, digits) > column_width) {
@@ -111,49 +115,77 @@ static void draw_uart_counter(
     }
 }
 
-static void draw_status(Canvas* canvas, const BridgeState* st) {
+static void draw_i2c_status(Canvas* canvas, const BridgeState* st) {
     char line[40];
+    const BridgeI2cTransfer* last = &st->i2c_last;
+    bool active = last->operation != BridgeI2cNone &&
+                  furi_get_tick() - last->tick < furi_ms_to_ticks(600);
+    canvas_draw_str(canvas, 24, 9, active ? "Active" : "Idle");
+    snprintf(
+        line,
+        sizeof(line),
+        "%s, %lu kHz",
+        bridge_engine_name(st->engine),
+        bridge_speed_khz(st->engine, st->speed));
+    canvas_draw_str(canvas, 2, 20, line);
+    canvas_draw_str_aligned(canvas, 128, 20, AlignRight, AlignBottom, "Bytes");
+    canvas_draw_line(canvas, 2, 24, 125, 24);
 
+    draw_byte_counter(canvas, 34, "WRITE", NULL, st->i2c_write_bytes);
+    draw_byte_counter(canvas, 43, "READ", NULL, st->i2c_read_bytes);
+    canvas_set_font(canvas, FontSecondary);
+
+    if(st->uart_busy && !active) {
+        canvas_draw_str(canvas, 2, 52, "UART pins busy");
+    } else if(last->operation == BridgeI2cNone) {
+        canvas_draw_str(canvas, 2, 52, "SDA 15 / SCL 16");
+    } else {
+        const char* result = last->status == BRIDGE_ST_OK     ? "OK" :
+                             last->status == BRIDGE_ST_NACK ? "NACK" :
+                                                               "BUS ERR";
+        if(last->operation == BridgeI2cProbe) {
+            snprintf(line, sizeof(line), "Probe 0x%02X  %s", last->address, result);
+        } else {
+            snprintf(
+                line,
+                sizeof(line),
+                "%c 0x%02X  %uB  %s",
+                last->operation == BridgeI2cWrite ? 'W' : 'R',
+                last->address,
+                last->length,
+                result);
+        }
+        canvas_draw_str(canvas, 2, 52, line);
+    }
+    if(st->isp_started) canvas_draw_str_aligned(canvas, 128, 52, AlignRight, AlignBottom, "ISP OK");
+
+    snprintf(line, sizeof(line), "NACK %lu%s", MIN(st->nacks, 999UL), st->nacks > 999 ? "+" : "");
+    canvas_draw_str(canvas, 0, 63, line);
+    snprintf(
+        line, sizeof(line), "ERR %lu%s", MIN(st->bus_errors, 999UL), st->bus_errors > 999 ? "+" : "");
+    canvas_draw_str_aligned(canvas, 128, 63, AlignRight, AlignBottom, line);
+}
+
+static void draw_status(Canvas* canvas, const BridgeState* st) {
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, st->console ? 2 : 0, 9, st->console ? "UART console" : "microsnander");
+    canvas_draw_str(canvas, 2, 9, st->console ? "UART console" : "I2C");
     canvas_set_font(canvas, FontSecondary);
     const char* usb = !st->usb_connected ? "USB: off" : st->usb_port_open ? "USB: open" : "USB: on";
     canvas_draw_str_aligned(canvas, 128, 9, AlignRight, AlignBottom, usb);
 
     if(st->console) {
+        char line[24];
         snprintf(line, sizeof(line), "%lu 8N1", BRIDGE_UART_BAUD);
         canvas_draw_str(canvas, 2, 20, line);
         canvas_draw_str_aligned(canvas, 128, 20, AlignRight, AlignBottom, "Bytes");
         canvas_draw_line(canvas, 2, 24, 125, 24);
-        draw_uart_counter(canvas, 36, "TX:", "Pin 16", st->uart_tx_bytes);
-        draw_uart_counter(canvas, 50, "RX:", "Pin 15", st->uart_rx_bytes);
-        canvas_set_font(canvas, FontSecondary);
-        elements_button_center(canvas, "Menu");
-        return;
-    }
-
-    canvas_draw_str(canvas, 0, 19, "SDA pin 15 SCL pin 16 GND 18");
-    snprintf(
-        line,
-        sizeof(line),
-        "I2C: %s, %lu kHz",
-        bridge_engine_name(st->engine),
-        bridge_speed_khz(st->engine, st->speed));
-    canvas_draw_str(canvas, 0, 29, line);
-    snprintf(
-        line,
-        sizeof(line),
-        "Xfers: %lu  ISP: %s",
-        st->xfers,
-        st->isp_started ? "started" : "no");
-    canvas_draw_str(canvas, 0, 39, line);
-    if(st->uart_busy) {
-        canvas_draw_str(canvas, 0, 49, "UART pins busy");
+        draw_byte_counter(canvas, 36, "TX:", "Pin 16", st->uart_tx_bytes);
+        draw_byte_counter(canvas, 50, "RX:", "Pin 15", st->uart_rx_bytes);
     } else {
-        snprintf(line, sizeof(line), "NACK: %lu  Bus err: %lu", st->nacks, st->bus_errors);
-        canvas_draw_str(canvas, 0, 49, line);
+        draw_i2c_status(canvas, st);
     }
 
+    canvas_set_font(canvas, FontSecondary);
     elements_button_center(canvas, "Menu");
 }
 
@@ -189,7 +221,7 @@ static void draw_menu(Canvas* canvas, const BridgeState* st, uint8_t index) {
 static void draw_sigmastar(Canvas* canvas, const BridgeState* st) {
     char line[48];
 
-    if(st->ss_phase != SsPhaseDone) {
+    if(st->ss_phase == SsPhaseWaiting) {
         canvas_set_font(canvas, FontPrimary);
         canvas_draw_str(canvas, 0, 9, "SigmaStar start");
         canvas_set_font(canvas, FontSecondary);
@@ -226,12 +258,7 @@ static void draw_sigmastar(Canvas* canvas, const BridgeState* st) {
     }
 
     canvas_set_font(canvas, FontPrimary);
-    snprintf(
-        line,
-        sizeof(line),
-        "SigmaStar: %s",
-        st->isp_started ? "ISP started" : "start failed");
-    canvas_draw_str(canvas, 0, 9, line);
+    canvas_draw_str(canvas, 0, 9, "SigmaStar: start failed");
     canvas_set_font(canvas, FontSecondary);
 
     snprintf(line, sizeof(line), "59: SERDB %s  cmds %u/7 ok", st_name(s[0]), cmds_ok);
@@ -284,7 +311,16 @@ static void draw_callback(Canvas* canvas, void* context) {
         draw_menu(canvas, &st, app->menu_index);
         break;
     case ScreenSigmaStar:
-        draw_sigmastar(canvas, &st);
+        if(st.ss_attempt != app->ss_attempt) {
+            canvas_set_font(canvas, FontPrimary);
+            canvas_draw_str(canvas, 0, 9, "SigmaStar start");
+            canvas_set_font(canvas, FontSecondary);
+            canvas_draw_str(canvas, 0, 20, "Preparing I2C...");
+        } else if(st.ss_phase == SsPhaseReady) {
+            draw_status(canvas, &st);
+        } else {
+            draw_sigmastar(canvas, &st);
+        }
         break;
     }
 }
@@ -335,7 +371,7 @@ static bool handle_input(App* app, const InputEvent* input) {
                 bridge_set_speed(app->bridge, (st.speed + 1) % BRIDGE_SPEED_COUNT);
             }
         } else if(app->menu_index == MenuSigmaStar && key == InputKeyOk) {
-            bridge_ss_arm(app->bridge);
+            app->ss_attempt = bridge_ss_arm(app->bridge);
             app->screen = ScreenSigmaStar;
         } else if(app->menu_index == MenuMode && input->type == InputTypeShort) {
             if(key == InputKeyLeft || key == InputKeyRight || key == InputKeyOk) {
@@ -349,8 +385,9 @@ static bool handle_input(App* app, const InputEvent* input) {
         if(key == InputKeyBack) {
             bridge_ss_cancel(app->bridge);
             app->screen = ScreenMenu;
-        } else if(key == InputKeyOk && st.ss_phase == SsPhaseDone) {
-            bridge_ss_arm(app->bridge);
+        } else if(key == InputKeyOk && st.ss_attempt == app->ss_attempt &&
+                  st.ss_phase == SsPhaseFailed) {
+            app->ss_attempt = bridge_ss_arm(app->bridge);
         }
         break;
     }
@@ -362,6 +399,7 @@ int32_t microsnander_app(void* p) {
     App* app = malloc(sizeof(App));
     app->screen = ScreenStatus;
     app->menu_index = 0;
+    app->ss_attempt = 0;
     app->queue = furi_message_queue_alloc(8, sizeof(AppEvent));
     app->bridge = bridge_start(exit_callback, app);
 
@@ -394,6 +432,13 @@ int32_t microsnander_app(void* p) {
                 running = false;
             } else {
                 running = handle_input(app, &event.input);
+            }
+        }
+        if(app->screen == ScreenSigmaStar) {
+            BridgeState st;
+            bridge_get_state(app->bridge, &st);
+            if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseReady) {
+                app->screen = ScreenStatus;
             }
         }
         view_port_update(app->view_port);

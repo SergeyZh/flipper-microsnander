@@ -15,10 +15,9 @@ What the app does:
   back on exit;
 - uses that port as a bidirectional UART console at 115200 baud on the same board wiring;
 - runs single I2C transactions on pins 15/16 (the Flipper's internal pull-ups on) with one of
-  two engines: **bit-bang** (default; works like Linux i2c-algo-bit, ~20/50/100 kHz) or the
-  STM32 **hardware** I2C (20/100/400 kHz);
-- shows the wiring, the engine and speed, the transaction and error counters and the USB
-  state;
+  two engines: **bit-bang** (works like Linux i2c-algo-bit, ~20/50/100 kHz) or the
+  STM32 **hardware** I2C (20/100/400 kHz, with 400 kHz selected at startup);
+- shows USB and bus activity, byte and error counters, and the most recent I2C request;
 - has a menu item **SigmaStar: start at power-on** that catches the board's power-on and enables
   the ISP before the boot loader starts (needed on boards that boot normally, such as the
   Aqara G3).
@@ -119,11 +118,11 @@ nothing else checks the bytes.
 
 ## I2C engines
 
-| SPEED code | bit-bang (default) | hardware |
+| SPEED code | bit-bang | hardware (default) |
 |---|---|---|
 | 0 | ~20 kHz | 20 kHz |
-| 1 (default) | ~50 kHz | 100 kHz |
-| 2 | ~100 kHz | 400 kHz |
+| 1 | ~50 kHz | 100 kHz |
+| 2 (default) | ~100 kHz | 400 kHz |
 
 - **Bit-bang** drives the pins as GPIO the way Linux i2c-algo-bit does (i2c-gpio on a Raspberry
   Pi): it releases a line and waits for it, samples SDA while SCL is high and does not check for
@@ -143,29 +142,33 @@ The `-P flipper` programmer comes with the microsnander fork
 [SergeyZh/microsnander](https://github.com/SergeyZh/microsnander/tree/flipper), branch `flipper`
 (offered to OpenIPC/microsnander as a pull request).
 
-1. Start the **microsnander** app on the Flipper. The main screen shows the pins, the engine and
-   speed, the counters and `USB: off / on / open` (open = a host program has the port open).
+1. Start the **microsnander** app on the Flipper. The I2C screen shows the engine, speed and USB
+   status. **WRITE** and **READ** count payload bytes from successful USB requests. The line
+   below shows the latest write, read or address probe, its address, requested size and result.
+   **Active** appears briefly after each bus operation. **NACK** and **ERR** count errors since
+   launch and display up to `999+`.
 2. Board that boots normally (Aqara G3, SSC336Q): its console echoes the clock and blocks the
    ISP once the boot loader runs, so the ISP has to be enabled within a few ms of power-on.
    With the board powered off, press **OK** (menu) → **SigmaStar: start at power-on**. Wait for
    `Power the board ON now` (0x49 silent for 300 ms), then power the board on. The app polls
-   0x49 every ~0.2 ms (back to back at the slower speeds), runs the start sequence and shows
-   the result of each step and the flash ID (the G3 gives `2C 24`; the write of 0x45 there
-   fails, which is expected). **Back** cancels the wait. The start always runs bit-banged at the
-   current speed code; the selected engine comes back afterwards.
-3. Run microsnander on the host, for example:
+   0x49 every ~0.2 ms (back to back at the slower speeds) and runs the start sequence using
+   bit-bang at the current speed code. On success it restores the selected engine and returns
+   to the I2C screen with **ISP OK**. On failure it shows the result of each step. **Back**
+   cancels the wait.
+3. Once **ISP OK** appears, run microsnander on the host, for example:
 
    ```sh
-   microsnander -P flipper -m sigmastar <the usual microsnander options>
+   microsnander -P flipper -m sigmastar -S 400K <the usual microsnander options>
    ```
 
    After the on-device start microsnander's own MSTAR is refused ("bridge on already"); it goes
    on, that is expected.
+   If a host read or write arrives during the wait, it takes over the bus with the selected
+   engine and the app switches to the I2C screen.
 4. Press **Back** on the Flipper to leave the app; the CLI comes back on the USB port.
 
-To read faster once the ISP bridge is on, switch **Engine** to hardware in the menu and use
-speed code 2 (400 kHz). The speed can be changed in the menu (**Speed**, Left/Right) or by the
-host (SPEED command).
+The app starts in hardware mode at 400 kHz. Use the [10 kΩ pull-ups](#pull-ups) at that speed.
+The speed can be changed in the menu (**Speed**, Left/Right) or by the host (SPEED command).
 
 ## Test script
 

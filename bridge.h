@@ -2,19 +2,19 @@
 
 #include <furi.h>
 
-/* I2C engines: bit-banged GPIO (default, like Linux i2c-algo-bit) or the STM32 I2C3 */
+/* I2C engines: bit-banged GPIO (like Linux i2c-algo-bit) or the STM32 I2C3 */
 typedef enum {
     BridgeEngineBitbang,
     BridgeEngineHw,
     BridgeEngineCount,
 } BridgeEngine;
 
-#define BRIDGE_ENGINE_DEFAULT BridgeEngineBitbang
+#define BRIDGE_ENGINE_DEFAULT BridgeEngineHw
 
 /* Speed codes of the SPEED command: 0, 1, 2. Bit-bang: ~20, ~50, ~100 kHz; hardware: 20, 100,
  * 400 kHz (see bridge_speed_khz). */
 #define BRIDGE_SPEED_COUNT   3
-#define BRIDGE_SPEED_DEFAULT 1
+#define BRIDGE_SPEED_DEFAULT 2
 #define BRIDGE_UART_BAUD     115200UL
 
 /* Statuses of protocol responses and of single I2C transactions */
@@ -24,11 +24,27 @@ typedef enum {
 #define BRIDGE_ST_BUS_ERROR   3
 #define BRIDGE_ST_UNSUPPORTED 4
 
+typedef enum {
+    BridgeI2cNone,
+    BridgeI2cWrite,
+    BridgeI2cRead,
+    BridgeI2cProbe,
+} BridgeI2cOperation;
+
+typedef struct {
+    BridgeI2cOperation operation;
+    uint8_t address;
+    uint8_t length;
+    uint8_t status;
+    uint32_t tick;
+} BridgeI2cTransfer;
+
 /* "SigmaStar: start at power-on" */
 typedef enum {
     SsPhaseIdle,
     SsPhaseWaiting,
-    SsPhaseDone,
+    SsPhaseReady,
+    SsPhaseFailed,
 } SsPhase;
 
 #define SS_STEP_COUNT 18
@@ -45,13 +61,16 @@ typedef struct {
     uint64_t uart_rx_bytes;
     BridgeEngine engine; /* selected in the menu; the SigmaStar start always uses bit-bang */
     uint8_t speed;
-    uint32_t xfers; /* WRITE/READ transactions over USB */
+    uint64_t i2c_write_bytes;
+    uint64_t i2c_read_bytes;
+    BridgeI2cTransfer i2c_last;
     uint32_t nacks;
     uint32_t bus_errors;
     bool isp_started;
 
     /* SigmaStar start */
     SsPhase ss_phase;
+    uint32_t ss_attempt; /* arm request already processed by the worker */
     bool ss_answering; /* 0x49 answered the last probe */
     uint32_t ss_silent_ms; /* how long 0x49 has been silent */
     uint32_t ss_polls_per_s;
@@ -80,8 +99,8 @@ void bridge_set_engine(Bridge* bridge, BridgeEngine engine);
 /** Switches between USB-to-UART console and the I2C protocol. */
 void bridge_set_console(Bridge* bridge, bool console);
 
-/** Starts waiting for the SigmaStar board's power-on. */
-void bridge_ss_arm(Bridge* bridge);
+/** Starts waiting for the SigmaStar board's power-on and returns the request's attempt ID. */
+uint32_t bridge_ss_arm(Bridge* bridge);
 
 /** Stops waiting (results of a finished run are kept). */
 void bridge_ss_cancel(Bridge* bridge);

@@ -93,6 +93,7 @@ struct Bridge {
     volatile uint8_t speed_req;
     volatile BridgeEngine engine_req;
     volatile bool console_req;
+    volatile uint32_t ss_attempt_req;
     BridgeEngine active; /* engine the pins are set up for; BridgeEngineCount: no I2C engine */
     BridgeExitCallback exit_cb;
     void* exit_ctx;
@@ -497,11 +498,24 @@ static void uart_bridge(Bridge* b, bool read_usb) {
 
 /* ---------------------------------------------------------------- Protocol */
 
-static void count_xfer(Bridge* b, uint8_t status) {
+static void record_i2c_transfer(
+    Bridge* b, BridgeI2cOperation operation, uint8_t address, uint8_t length, uint8_t status) {
     furi_mutex_acquire(b->mutex, FuriWaitForever);
-    b->st.xfers++;
-    if(status == BRIDGE_ST_NACK) b->st.nacks++;
-    if(status == BRIDGE_ST_BUS_ERROR) b->st.bus_errors++;
+    b->st.i2c_last = (BridgeI2cTransfer){
+        .operation = operation,
+        .address = address,
+        .length = length,
+        .status = status,
+        .tick = furi_get_tick(),
+    };
+    if(status == BRIDGE_ST_OK) {
+        if(operation == BridgeI2cWrite) b->st.i2c_write_bytes += length;
+        if(operation == BridgeI2cRead) b->st.i2c_read_bytes += length;
+    } else if(status == BRIDGE_ST_NACK) {
+        b->st.nacks++;
+    } else if(status == BRIDGE_ST_BUS_ERROR) {
+        b->st.bus_errors++;
+    }
     furi_mutex_release(b->mutex);
 }
 
@@ -519,6 +533,16 @@ static void set_engine(Bridge* b, BridgeEngine engine) {
     furi_mutex_release(b->mutex);
     /* while waiting for the SigmaStar power-on the pins stay on bit-bang */
     if(!b->st.console && b->st.ss_phase != SsPhaseWaiting) engine_activate(b, engine);
+}
+
+static void ss_handoff_to_usb(Bridge* b) {
+    if(b->st.ss_phase != SsPhaseWaiting && b->st.ss_phase != SsPhaseFailed) return;
+
+    /* USB traffic takes over the bus from the temporary power-on engine. */
+    engine_activate(b, b->st.engine);
+    furi_mutex_acquire(b->mutex, FuriWaitForever);
+    b->st.ss_phase = SsPhaseReady;
+    furi_mutex_release(b->mutex);
 }
 
 /** Handles one complete request, returns true if the app should exit. */
@@ -550,16 +574,18 @@ static bool handle_request(Bridge* b, uint8_t cmd, const uint8_t* p, uint8_t len
         break;
     case CMD_WRITE:
         if(len >= 2 && len <= 1 + MAX_DATA && p[0] < 0x80) {
+            ss_handoff_to_usb(b);
             uint32_t t = DWT->CYCCNT;
             status = xfer(b, p[0], false, (uint8_t*)p + 1, len - 1, XFER_TIMEOUT_US);
             FURI_LOG_D(
                 TAG, "W %02X n=%u st=%u %luus", p[0], len - 1, status,
                 (DWT->CYCCNT - t) / furi_hal_cortex_instructions_per_microsecond());
-            count_xfer(b, status);
+            record_i2c_transfer(b, BridgeI2cWrite, p[0], len - 1, status);
         }
         break;
     case CMD_READ:
         if(len == 2 && p[0] < 0x80 && p[1] <= MAX_DATA) {
+            ss_handoff_to_usb(b);
             uint32_t t = DWT->CYCCNT;
             if(p[1] == 0) {
                 status = probe(b, p[0], XFER_TIMEOUT_US);
@@ -570,7 +596,8 @@ static bool handle_request(Bridge* b, uint8_t cmd, const uint8_t* p, uint8_t len
             FURI_LOG_D(
                 TAG, "R %02X n=%u st=%u %luus", p[0], p[1], status,
                 (DWT->CYCCNT - t) / furi_hal_cortex_instructions_per_microsecond());
-            count_xfer(b, status);
+            BridgeI2cOperation operation = p[1] == 0 ? BridgeI2cProbe : BridgeI2cRead;
+            record_i2c_transfer(b, operation, p[0], p[1], status);
         }
         break;
     case CMD_STATE:
@@ -686,15 +713,15 @@ static void ss_run(Bridge* b) {
     bool id_ok = status[SS_STEP_ID] == BRIDGE_ST_OK && !(id[0] == 0xFF && id[1] == 0xFF) &&
                  !(id[0] == 0x00 && id[1] == 0x00);
 
+    engine_activate(b, b->st.engine);
     furi_mutex_acquire(b->mutex, FuriWaitForever);
     memcpy(b->st.ss_status, status, sizeof(status));
     b->st.ss_reg = reg;
     memcpy(b->st.ss_id, id, 2);
     b->st.ss_duration_ms = duration;
-    b->st.ss_phase = SsPhaseDone;
+    b->st.ss_phase = id_ok ? SsPhaseReady : SsPhaseFailed;
     if(id_ok) b->st.isp_started = true;
     furi_mutex_release(b->mutex);
-    engine_activate(b, b->st.engine);
 
     FURI_LOG_I(
         TAG,
@@ -706,13 +733,14 @@ static void ss_run(Bridge* b) {
         duration);
 }
 
-static void ss_arm(Bridge* b) {
+static void ss_arm(Bridge* b, uint32_t attempt) {
     engine_activate(b, BridgeEngineBitbang); /* the start only works bit-banged */
     b->ss_last_ack = furi_get_tick();
     b->ss_arm_tick = b->ss_last_ack;
     b->ss_polls = 0;
     b->ss_period = furi_hal_cortex_timer_get(0);
     furi_mutex_acquire(b->mutex, FuriWaitForever);
+    b->st.ss_attempt = attempt;
     b->st.ss_phase = SsPhaseWaiting;
     b->st.ss_answering = false;
     b->st.ss_silent_ms = 0;
@@ -788,8 +816,9 @@ static int32_t bridge_worker(void* context) {
         if(events & EvtSpeed) set_speed(b, b->speed_req);
         if(events & EvtEngine) set_engine(b, b->engine_req);
         if(events & EvtSsArm) {
+            uint32_t attempt = b->ss_attempt_req;
             set_console(b, false);
-            ss_arm(b);
+            ss_arm(b, attempt);
         }
         if(events & EvtSsCancel) {
             furi_mutex_acquire(b->mutex, FuriWaitForever);
@@ -901,8 +930,10 @@ void bridge_set_console(Bridge* b, bool console) {
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtMode);
 }
 
-void bridge_ss_arm(Bridge* b) {
+uint32_t bridge_ss_arm(Bridge* b) {
+    uint32_t attempt = ++b->ss_attempt_req;
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtSsArm);
+    return attempt;
 }
 
 void bridge_ss_cancel(Bridge* b) {
