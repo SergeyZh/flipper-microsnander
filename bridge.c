@@ -657,13 +657,6 @@ static void usb_receive(Bridge* b) {
 
 /* ---------------------------------------------------------------- SigmaStar start */
 
-typedef struct {
-    uint8_t addr;
-    uint8_t read_len; /* 0: write */
-    uint8_t len;
-    const uint8_t* data;
-} SsStep;
-
 #define SS_W(a, ...)                                       \
     {.addr = (a),                                          \
      .read_len = 0,                                        \
@@ -676,7 +669,7 @@ typedef struct {
 #define SS_STEP_ID_READ_MODE 15
 #define SS_STEP_END 17
 
-static const SsStep ss_steps[SS_STEP_COUNT] = {
+static const BridgeSsStep ss_steps[SS_STEP_COUNT] = {
     SS_W(SS_DEBUG_ADDR, 'S', 'E', 'R', 'D', 'B'),
     SS_W(SS_DEBUG_ADDR, 0x81),
     SS_W(SS_DEBUG_ADDR, 0x83),
@@ -697,7 +690,12 @@ static const SsStep ss_steps[SS_STEP_COUNT] = {
     [SS_STEP_END] = SS_W(SS_BRIDGE_ADDR, 0x12),
 };
 
-static uint8_t ss_step_xfer(Bridge* b, const SsStep* step, uint8_t* result) {
+const BridgeSsStep* bridge_ss_step(size_t index) {
+    furi_check(index < SS_STEP_COUNT);
+    return &ss_steps[index];
+}
+
+static uint8_t ss_step_xfer(Bridge* b, const BridgeSsStep* step, uint8_t* result) {
     if(step->read_len) {
         return xfer(b, step->addr, true, result, step->read_len, SS_XFER_TIMEOUT_US);
     }

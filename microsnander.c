@@ -16,7 +16,7 @@ typedef enum {
     ScreenMenu,
     ScreenWiring,
     ScreenSigmaStar,
-    ScreenSigmaStarDetails,
+    ScreenSigmaStarLog,
     ScreenDialog,
 } Screen;
 
@@ -104,6 +104,7 @@ typedef enum {
 } IspStage;
 
 #define ISP_WIRING_HINT_MS 10000 /* on step 2 */
+#define ISP_LOG_ROWS       5
 
 typedef enum {
     AppEventInput,
@@ -126,6 +127,7 @@ typedef struct {
      * loop updates this copy: drawing and input handling see the same list. */
     volatile bool menu_console;
     volatile uint32_t ss_attempt;
+    volatile size_t log_first; /* first step shown in the ISP log */
     IspStage isp_stage; /* already signalled */
     const Dialog* volatile dialog; /* set before switching to ScreenDialog */
     Screen dialog_origin; /* where "Stay" returns to */
@@ -146,14 +148,14 @@ static IspStage isp_stage(const BridgeState* st, uint32_t attempt) {
     }
 }
 
-static const char* st_name(uint8_t status) {
+static const char* status_name(uint8_t status) {
     switch(status) {
     case BRIDGE_ST_OK:
-        return "ok";
+        return "OK";
     case BRIDGE_ST_NACK:
         return "NACK";
     default:
-        return "ERR";
+        return "BUS ERR";
     }
 }
 
@@ -241,9 +243,7 @@ static void draw_i2c_status(Canvas* canvas, const BridgeState* st) {
             last->operation == BridgeI2cRead  ? 'R' :
                                                 'P',
             last->address,
-            last->status == BRIDGE_ST_OK   ? "OK" :
-            last->status == BRIDGE_ST_NACK ? "NACK" :
-                                             "BUS ERR");
+            status_name(last->status));
     }
     snprintf(
         line,
@@ -379,40 +379,148 @@ static void draw_wiring(Canvas* canvas) {
     canvas_draw_str(canvas, 2, 62, "16 to 3V3 (pin 9)");
 }
 
+static bool isp_step_usual_nack(const BridgeState* st, size_t i) {
+    return i == SS_STEP_45 && st->ss_status[i] == BRIDGE_ST_NACK;
+}
+
+/** "OK" if all `total` steps of a stage passed, else how many did. */
+static void format_isp_stage_result(char* text, size_t size, unsigned passed, unsigned total) {
+    if(passed == total) {
+        snprintf(text, size, "OK");
+    } else {
+        snprintf(text, size, "%u/%u", passed, total);
+    }
+}
+
 static void draw_isp_result_row(Canvas* canvas, int32_t y, const char* label, const char* value) {
-    canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 2, y, label);
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str_aligned(canvas, 128, y, AlignRight, AlignBottom, value);
+    canvas_draw_str(canvas, 2, y, label);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str_aligned(canvas, 126, y, AlignRight, AlignBottom, value);
 }
 
 static void draw_isp_failure(Canvas* canvas, const BridgeState* st) {
-    char line[48];
-    draw_link_header(canvas, st, "SigmaStar ISP");
+    char line[24];
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, "ISP start failed");
+    canvas_set_font(canvas, FontSecondary);
     snprintf(line, sizeof(line), "%lu ms", st->ss_duration_ms);
-    draw_status_subtitle(canvas, "Start failed", line);
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, line);
+    canvas_draw_line(canvas, 2, 12, 125, 12);
 
-    unsigned debug_ok = 0;
-    unsigned bridge_ok = 0;
+    /* The flash ID read has its own row, so it does not count for the 0x49 stage. */
+    unsigned debug_passed = 0;
+    unsigned bridge_passed = 0;
     for(size_t i = 0; i < SS_STEP_COUNT; i++) {
-        if(st->ss_status[i] != BRIDGE_ST_OK) continue;
-        if(i < SS_STEP_BRIDGE) debug_ok++;
-        else bridge_ok++;
+        bool passed = st->ss_status[i] == BRIDGE_ST_OK;
+        if(i < SS_STEP_BRIDGE) {
+            debug_passed += passed;
+        } else if(i != SS_STEP_ID) {
+            bridge_passed += passed;
+        }
     }
-    snprintf(line, sizeof(line), "%u/%u OK", debug_ok, SS_STEP_BRIDGE);
-    draw_isp_result_row(canvas, 34, "Debug 0x59", line);
-    snprintf(line, sizeof(line), "%u/%u OK", bridge_ok, SS_STEP_COUNT - SS_STEP_BRIDGE);
-    draw_isp_result_row(canvas, 43, "Bridge 0x49", line);
+    /* The usual NACK alone does not fail the stage. */
+    if(debug_passed == SS_STEP_BRIDGE - 1 && isp_step_usual_nack(st, SS_STEP_45)) {
+        debug_passed = SS_STEP_BRIDGE;
+    }
+    format_isp_stage_result(line, sizeof(line), debug_passed, SS_STEP_BRIDGE);
+    draw_isp_result_row(canvas, 23, "Debug port 0x59", line);
+    format_isp_stage_result(line, sizeof(line), bridge_passed, SS_STEP_COUNT - SS_STEP_BRIDGE - 1);
+    draw_isp_result_row(canvas, 34, "ISP bridge 0x49", line);
     if(st->ss_status[SS_STEP_ID] == BRIDGE_ST_OK) {
-        snprintf(line, sizeof(line), "%02X %02X invalid", st->ss_id[0], st->ss_id[1]);
+        snprintf(line, sizeof(line), "%02X %02X", st->ss_id[0], st->ss_id[1]);
     } else {
-        snprintf(line, sizeof(line), "%s", st_name(st->ss_status[SS_STEP_ID]));
+        snprintf(line, sizeof(line), "%s", status_name(st->ss_status[SS_STEP_ID]));
     }
-    draw_isp_result_row(canvas, 52, "Flash ID", line);
+    draw_isp_result_row(canvas, 45, "Flash ID", line);
 
-    canvas_draw_str(canvas, 2, 63, "Back");
+    canvas_set_font(canvas, FontSecondary);
+    elements_button_left(canvas, "Menu");
     elements_button_center(canvas, "Retry");
-    elements_button_right(canvas, "Details");
+    elements_button_right(canvas, "Log");
+}
+
+/** The log opens with the first unexpected failure visible; without one, the flash ID read. */
+static size_t isp_log_start(const BridgeState* st) {
+    size_t step = SS_STEP_ID;
+    for(size_t i = 0; i < SS_STEP_COUNT; i++) {
+        if(st->ss_status[i] != BRIDGE_ST_OK && !isp_step_usual_nack(st, i)) {
+            step = i;
+            break;
+        }
+    }
+    size_t first = step < ISP_LOG_ROWS ? 0 : step - (ISP_LOG_ROWS - 1);
+    return MIN(first, (size_t)(SS_STEP_COUNT - ISP_LOG_ROWS));
+}
+
+/** Text commands are sent as uppercase letters. */
+static bool isp_step_is_text(const BridgeSsStep* step) {
+    for(size_t i = 0; i < step->len; i++) {
+        if(step->data[i] < 'A' || step->data[i] > 'Z') return false;
+    }
+    return step->len > 1;
+}
+
+/** Address, direction and data; a read shows the received bytes, or their count if it failed. */
+static void format_isp_step(char* text, size_t size, const BridgeState* st, size_t index) {
+    const BridgeSsStep* step = bridge_ss_step(index);
+    size_t used =
+        snprintf(text, size, "%02X %c", step->addr, step->read_len ? 'R' : 'W');
+    const uint8_t* data = step->data;
+    size_t len = step->len;
+
+    if(step->read_len) {
+        if(st->ss_status[index] != BRIDGE_ST_OK) {
+            snprintf(text + used, size - used, " %u", step->read_len);
+            return;
+        }
+        data = index == SS_STEP_ID ? st->ss_id : &st->ss_reg;
+        len = step->read_len;
+    } else if(isp_step_is_text(step)) {
+        snprintf(text + used, size - used, " \"%.*s\"", (int)len, (const char*)data);
+        return;
+    } else if(len > 3) {
+        /* Too long for the row: the first bytes and the length. */
+        snprintf(text + used, size - used, " %02X %02X.. (%u)", data[0], data[1], step->len);
+        return;
+    }
+    for(size_t i = 0; i < len; i++) {
+        used += snprintf(text + used, size - used, " %02X", data[i]);
+    }
+}
+
+static void draw_isp_log(Canvas* canvas, const BridgeState* st, size_t first) {
+    char line[24];
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, "ISP log");
+    canvas_set_font(canvas, FontSecondary);
+    snprintf(
+        line,
+        sizeof(line),
+        "%u-%u of %u",
+        (unsigned)first + 1,
+        (unsigned)first + ISP_LOG_ROWS,
+        SS_STEP_COUNT);
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, line);
+    canvas_draw_line(canvas, 2, 12, 125, 12);
+
+    for(size_t row = 0; row < ISP_LOG_ROWS; row++) {
+        size_t i = first + row;
+        int32_t y = 22 + row * 10;
+        format_isp_step(line, sizeof(line), st, i);
+        canvas_draw_str(canvas, 2, y, line);
+        canvas_draw_str_aligned(
+            canvas,
+            121,
+            y,
+            AlignRight,
+            AlignBottom,
+            isp_step_usual_nack(st, i) ? "NACK (usual)" : status_name(st->ss_status[i]));
+    }
+
+    /* Scrollbar: a 49 px track with a thumb for the visible rows. */
+    canvas_draw_box(canvas, 126, 15, 1, 49);
+    canvas_draw_box(canvas, 125, 15 + first * 35 / (SS_STEP_COUNT - ISP_LOG_ROWS), 3, 14);
 }
 
 static void draw_isp_title(Canvas* canvas, const char* step, const char* title) {
@@ -476,54 +584,6 @@ static void draw_isp_ready(Canvas* canvas, const BridgeState* st) {
     elements_button_center(canvas, "OK");
 }
 
-static void draw_isp_details(Canvas* canvas, const BridgeState* st) {
-    char line[48];
-    const uint8_t* s = st->ss_status;
-    uint8_t cmds_ok = 0;
-    for(uint8_t i = 1; i <= 7; i++) {
-        if(s[i] == BRIDGE_ST_OK) cmds_ok++;
-    }
-
-    draw_link_header(canvas, st, "ISP details");
-    canvas_draw_line(canvas, 2, 13, 125, 13);
-
-    snprintf(line, sizeof(line), "59: SERDB %s  cmds %u/7 ok", st_name(s[0]), cmds_ok);
-    canvas_draw_str(canvas, 2, 20, line);
-    snprintf(
-        line,
-        sizeof(line),
-        "59: w %s %s rd %s:%02X",
-        st_name(s[8]),
-        st_name(s[9]),
-        st_name(s[10]),
-        st->ss_reg);
-    canvas_draw_str(canvas, 2, 29, line);
-    snprintf(line, sizeof(line), "59: 34 %s  45 %s", st_name(s[11]), st_name(s[12]));
-    canvas_draw_str(canvas, 2, 38, line);
-    snprintf(
-        line,
-        sizeof(line),
-        "49: MSTAR %s  9F %s %s",
-        st_name(s[13]),
-        st_name(s[14]),
-        st_name(s[15]));
-    canvas_draw_str(canvas, 2, 47, line);
-    if(s[SS_STEP_ID] == BRIDGE_ST_OK) {
-        snprintf(
-            line,
-            sizeof(line),
-            "ID: %02X %02X  (%lu ms)",
-            st->ss_id[0],
-            st->ss_id[1],
-            st->ss_duration_ms);
-    } else {
-        snprintf(
-            line, sizeof(line), "ID: read %s  (%lu ms)", st_name(s[SS_STEP_ID]), st->ss_duration_ms);
-    }
-    canvas_draw_str(canvas, 2, 56, line);
-    canvas_draw_str(canvas, 2, 63, "Back: status");
-}
-
 static void draw_dialog(Canvas* canvas, const Dialog* dialog) {
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str_aligned(canvas, 64, 12, AlignCenter, AlignBottom, dialog->title);
@@ -555,7 +615,7 @@ static void draw_callback(Canvas* canvas, void* context) {
         draw_wiring(canvas);
         break;
     case ScreenSigmaStar:
-    case ScreenSigmaStarDetails: {
+    case ScreenSigmaStarLog: {
         IspStage stage = isp_stage(&st, app->ss_attempt);
         if(stage <= IspStagePowerOn) {
             draw_isp_step(canvas, &st, stage);
@@ -565,8 +625,8 @@ static void draw_callback(Canvas* canvas, void* context) {
             draw_status(canvas, &st);
         } else if(stage == IspStageReady) {
             draw_isp_ready(canvas, &st);
-        } else if(app->screen == ScreenSigmaStarDetails) {
-            draw_isp_details(canvas, &st);
+        } else if(app->screen == ScreenSigmaStarLog) {
+            draw_isp_log(canvas, &st, app->log_first);
         } else {
             draw_isp_failure(canvas, &st);
         }
@@ -686,18 +746,27 @@ static bool handle_input(App* app, const InputEvent* input) {
                (key == InputKeyOk || key == InputKeyBack)) {
                 app->screen = ScreenStatus;
             }
-        } else if(key == InputKeyBack || (key == InputKeyLeft && stage <= IspStagePowerOn)) {
+        } else if(key == InputKeyBack || key == InputKeyLeft) {
             bridge_ss_cancel(app->bridge);
             app->screen = ScreenMenu;
         } else if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseFailed) {
             if(key == InputKeyOk) return request_action(app, &st, ActionStartIsp);
-            if(key == InputKeyRight) app->screen = ScreenSigmaStarDetails;
+            if(key == InputKeyRight) {
+                app->log_first = isp_log_start(&st);
+                app->screen = ScreenSigmaStarLog;
+            }
         }
         break;
     }
 
-    case ScreenSigmaStarDetails:
-        if(key == InputKeyBack) app->screen = ScreenSigmaStar;
+    case ScreenSigmaStarLog:
+        if(key == InputKeyBack || key == InputKeyLeft) {
+            app->screen = ScreenSigmaStar;
+        } else if(key == InputKeyUp && app->log_first > 0) {
+            app->log_first--;
+        } else if(key == InputKeyDown && app->log_first < SS_STEP_COUNT - ISP_LOG_ROWS) {
+            app->log_first++;
+        }
         break;
 
     case ScreenDialog:
@@ -737,6 +806,7 @@ int32_t microsnander_app(void* p) {
     app->menu_item = MenuSigmaStar;
     app->menu_console = false;
     app->ss_attempt = 0;
+    app->log_first = 0;
     app->isp_stage = IspStagePowerOff;
     app->dialog = NULL;
     app->uart_failures = 0;
@@ -776,7 +846,7 @@ int32_t microsnander_app(void* p) {
         }
         BridgeState st;
         bridge_get_state(app->bridge, &st);
-        if(app->screen == ScreenSigmaStar || app->screen == ScreenSigmaStarDetails) {
+        if(app->screen == ScreenSigmaStar || app->screen == ScreenSigmaStarLog) {
             signal_isp_stage(app, isp_stage(&st, app->ss_attempt), notification);
             if(st.ss_attempt == app->ss_attempt) {
                 if(st.ss_phase == SsPhaseTakenOver) {

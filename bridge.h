@@ -48,9 +48,18 @@ typedef enum {
 } SsPhase;
 
 #define SS_STEP_COUNT 18
+#define SS_STEP_45     12 /* 0x59 WRITE 45: NACKed on successful starts too */
 #define SS_STEP_BRIDGE 13 /* first command to 0x49 */
 #define SS_STEP_ID     16 /* read flash ID from 0x49 */
 #define SS_SILENCE_MS  300
+
+/* One transaction of the SigmaStar start sequence */
+typedef struct {
+    uint8_t addr;
+    uint8_t read_len; /* 0: write */
+    uint8_t len;
+    const uint8_t* data;
+} BridgeSsStep;
 
 typedef struct {
     /* USB */
@@ -109,6 +118,9 @@ uint32_t bridge_ss_arm(Bridge* bridge);
 
 /** Stops waiting (results of a finished run are kept). */
 void bridge_ss_cancel(Bridge* bridge);
+
+/** Step of the start sequence, index < SS_STEP_COUNT. */
+const BridgeSsStep* bridge_ss_step(size_t index);
 
 uint32_t bridge_speed_khz(BridgeEngine engine, uint8_t speed);
 
