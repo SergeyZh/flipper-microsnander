@@ -6,6 +6,8 @@
 #include <input/input.h>
 #include <notification/notification_messages.h>
 #include <power/power_service/power.h>
+#include <storage/storage.h>
+#include <toolbox/saved_struct.h>
 
 /* From the SDK's libu8g2.a (fap_libs): the firmware API does not export them. */
 extern const uint8_t u8g2_font_t0_11b_mr[]; /* bold, 6 px per character */
@@ -25,11 +27,37 @@ typedef enum {
     MenuMode,
     MenuEngine,
     MenuSpeed,
+    MenuSignals,
     MenuWiring,
 } MenuItem;
 
-static const MenuItem i2c_menu[] = {MenuSigmaStar, MenuMode, MenuEngine, MenuSpeed, MenuWiring};
-static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuWiring};
+static const MenuItem i2c_menu[] =
+    {MenuSigmaStar, MenuMode, MenuEngine, MenuSpeed, MenuSignals, MenuWiring};
+static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuSignals, MenuWiring};
+
+/* "Vibro & sound" is the only setting kept between launches */
+#define SETTINGS_PATH    APP_DATA_PATH("settings")
+#define SETTINGS_MAGIC   0x4D
+#define SETTINGS_VERSION 1
+
+/* sequence_success and sequence_error without the vibration and the notes */
+static const NotificationSequence led_success = {
+    &message_display_backlight_on,
+    &message_green_255,
+    &message_delay_50,
+    &message_delay_50,
+    &message_delay_50,
+    &message_delay_50,
+    NULL,
+};
+static const NotificationSequence led_error = {
+    &message_display_backlight_on,
+    &message_red_255,
+    &message_delay_100,
+    &message_delay_100,
+    &message_delay_100,
+    NULL,
+};
 
 /* Actions that interrupt the host */
 typedef enum {
@@ -126,6 +154,7 @@ typedef struct {
     /* Mode of the menu's item list. The bridge switches modes asynchronously, so only the main
      * loop updates this copy: drawing and input handling see the same list. */
     volatile bool menu_console;
+    volatile bool signals_on; /* "Vibro & sound" */
     volatile uint32_t ss_attempt;
     volatile size_t log_first; /* first step shown in the ISP log */
     IspStage isp_stage; /* already signalled */
@@ -296,13 +325,15 @@ static size_t menu_position(const MenuItem* items, size_t count, MenuItem item) 
 static const uint8_t arrow_left[] = {0x08, 0x0C, 0x0E, 0x0F, 0x0E, 0x0C, 0x08}; /* 4x7 */
 static const uint8_t arrow_right[] = {0x01, 0x03, 0x07, 0x0F, 0x07, 0x03, 0x01}; /* 4x7 */
 
-static void draw_menu(Canvas* canvas, const BridgeState* st, bool console, MenuItem selected) {
+static void draw_menu(Canvas* canvas, const App* app, const BridgeState* st) {
+    bool console = app->menu_console;
+    MenuItem selected = app->menu_item;
     const MenuItem* items;
     size_t count = menu_list(console, &items);
     canvas_set_font(canvas, FontSecondary);
 
     for(size_t i = 0; i < count; i++) {
-        int32_t y = 2 + i * 12;
+        int32_t y = 2 + i * 10;
         bool current = items[i] == selected;
         const char* label = "";
         const char* value = NULL; /* of a setting */
@@ -330,6 +361,10 @@ static void draw_menu(Canvas* canvas, const BridgeState* st, bool console, MenuI
             value = speed;
             break;
         }
+        case MenuSignals:
+            label = "Vibro & sound";
+            value = app->signals_on ? "On" : "Off";
+            break;
         case MenuWiring:
             label = "Wiring";
             opens = true;
@@ -337,18 +372,18 @@ static void draw_menu(Canvas* canvas, const BridgeState* st, bool console, MenuI
         }
 
         if(current) {
-            canvas_draw_rbox(canvas, 0, y, 128, 12, 1);
+            canvas_draw_rbox(canvas, 0, y, 128, 10, 1);
             canvas_set_color(canvas, ColorWhite);
         }
-        canvas_draw_str(canvas, 4, y + 9, label);
+        canvas_draw_str(canvas, 4, y + 8, label);
         if(value && current) {
             int32_t left = 117 - canvas_string_width(canvas, value) - 7;
-            canvas_draw_xbm(canvas, left, y + 2, 4, 7, arrow_left);
-            canvas_draw_str_aligned(canvas, 117, y + 9, AlignRight, AlignBottom, value);
+            canvas_draw_xbm(canvas, left, y + 1, 4, 7, arrow_left);
+            canvas_draw_str_aligned(canvas, 117, y + 8, AlignRight, AlignBottom, value);
         } else if(value) {
-            canvas_draw_str_aligned(canvas, 124, y + 9, AlignRight, AlignBottom, value);
+            canvas_draw_str_aligned(canvas, 124, y + 8, AlignRight, AlignBottom, value);
         }
-        if(opens || (value && current)) canvas_draw_xbm(canvas, 120, y + 2, 4, 7, arrow_right);
+        if(opens || (value && current)) canvas_draw_xbm(canvas, 120, y + 1, 4, 7, arrow_right);
         canvas_set_color(canvas, ColorBlack);
     }
 }
@@ -609,7 +644,7 @@ static void draw_callback(Canvas* canvas, void* context) {
         draw_status(canvas, &st);
         break;
     case ScreenMenu:
-        draw_menu(canvas, &st, app->menu_console, app->menu_item);
+        draw_menu(canvas, app, &st);
         break;
     case ScreenWiring:
         draw_wiring(canvas);
@@ -722,6 +757,8 @@ static bool handle_input(App* app, const InputEvent* input) {
         } else if(app->menu_item == MenuSpeed && change) {
             uint8_t step = key == InputKeyRight ? 1 : BRIDGE_SPEED_COUNT - 1;
             bridge_set_speed(app->bridge, (st.speed + step) % BRIDGE_SPEED_COUNT);
+        } else if(app->menu_item == MenuSignals && change) {
+            app->signals_on = !app->signals_on;
         } else if(app->menu_item == MenuSigmaStar && run) {
             return request_action(app, &st, ActionStartIsp);
         } else if(app->menu_item == MenuMode && run) {
@@ -784,19 +821,33 @@ static bool handle_input(App* app, const InputEvent* input) {
 }
 
 /** Signals step 2 and the result: the user looks at the board, not at the screen. Only queues the
- * messages; the notification service plays them and applies the user's settings. */
+ * messages; the notification service plays them and applies the user's settings. With "Vibro &
+ * sound" off only the LED shows the result. */
 static void signal_isp_stage(App* app, IspStage stage, NotificationApp* notification) {
     if(stage == app->isp_stage) return;
     bool waited = app->isp_stage <= IspStagePowerOn; /* the attempt had no result yet */
     app->isp_stage = stage;
     app->dialog_pressed = false;
+    bool on = app->signals_on;
     if(stage == IspStagePowerOn) {
-        notification_message(notification, &sequence_single_vibro);
+        if(on) notification_message(notification, &sequence_single_vibro);
     } else if(stage == IspStageReady && waited) {
-        notification_message(notification, &sequence_success);
+        notification_message(notification, on ? &sequence_success : &led_success);
     } else if(stage == IspStageFailed && waited) {
-        notification_message(notification, &sequence_error);
+        notification_message(notification, on ? &sequence_error : &led_error);
     }
+}
+
+/** On without an SD card and with a missing or damaged file. */
+static bool load_signals_on(void) {
+    uint8_t on;
+    return !saved_struct_load(SETTINGS_PATH, &on, sizeof(on), SETTINGS_MAGIC, SETTINGS_VERSION) ||
+           on;
+}
+
+static void save_signals_on(bool signals_on) {
+    uint8_t on = signals_on;
+    saved_struct_save(SETTINGS_PATH, &on, sizeof(on), SETTINGS_MAGIC, SETTINGS_VERSION);
 }
 
 int32_t microsnander_app(void* p) {
@@ -805,6 +856,8 @@ int32_t microsnander_app(void* p) {
     app->screen = ScreenStatus;
     app->menu_item = MenuSigmaStar;
     app->menu_console = false;
+    bool signals_loaded = load_signals_on();
+    app->signals_on = signals_loaded;
     app->ss_attempt = 0;
     app->log_first = 0;
     app->isp_stage = IspStagePowerOff;
@@ -869,6 +922,8 @@ int32_t microsnander_app(void* p) {
     if(backlight_forced) {
         notification_message_block(notification, &sequence_display_backlight_enforce_auto);
     }
+    /* Written once at most, and only for a changed value: no needless SD writes. */
+    if(app->signals_on != signals_loaded) save_signals_on(app->signals_on);
     furi_record_close(RECORD_POWER);
     furi_record_close(RECORD_NOTIFICATION);
     gui_remove_view_port(app->gui, app->view_port);
