@@ -57,8 +57,8 @@ static const uint32_t speed_khz[BridgeEngineCount][BRIDGE_SPEED_COUNT] = {
 };
 
 static const char* const engine_names[BridgeEngineCount] = {
-    [BridgeEngineBitbang] = "bit-bang",
-    [BridgeEngineHw] = "hardware",
+    [BridgeEngineBitbang] = "Bit-bang",
+    [BridgeEngineHw] = "Hardware",
 };
 
 #define BB_SCL                (&gpio_ext_pc0)

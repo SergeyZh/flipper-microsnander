@@ -14,17 +14,21 @@ extern const uint8_t u8g2_font_4x6_mn[]; /* digits, 4 px per character */
 typedef enum {
     ScreenStatus,
     ScreenMenu,
+    ScreenWiring,
     ScreenSigmaStar,
     ScreenSigmaStarDetails,
 } Screen;
 
 typedef enum {
-    MenuEngine,
-    MenuSpeed,
     MenuSigmaStar,
     MenuMode,
-    MenuCount,
+    MenuEngine,
+    MenuSpeed,
+    MenuWiring,
 } MenuItem;
+
+static const MenuItem i2c_menu[] = {MenuSigmaStar, MenuMode, MenuEngine, MenuSpeed, MenuWiring};
+static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuWiring};
 
 typedef enum {
     AppEventInput,
@@ -42,7 +46,10 @@ typedef struct {
     Gui* gui;
     Bridge* bridge;
     volatile Screen screen;
-    volatile uint8_t menu_index;
+    volatile MenuItem menu_item;
+    /* Mode of the menu's item list. The bridge switches modes asynchronously, so only the main
+     * loop updates this copy: drawing and input handling see the same list. */
+    volatile bool menu_console;
     volatile uint32_t ss_attempt;
 } App;
 
@@ -184,33 +191,103 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
     elements_button_center(canvas, "Menu");
 }
 
-static void draw_menu(Canvas* canvas, const BridgeState* st, uint8_t index) {
-    char engine[32];
-    char speed[32];
+static size_t menu_list(bool console, const MenuItem** items) {
+    *items = console ? uart_menu : i2c_menu;
+    return console ? COUNT_OF(uart_menu) : COUNT_OF(i2c_menu);
+}
 
-    canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 0, 9, "microsnander: menu");
+/** Position of the item in the list, 0 if this mode does not have it. */
+static size_t menu_position(const MenuItem* items, size_t count, MenuItem item) {
+    for(size_t i = 0; i < count; i++) {
+        if(items[i] == item) return i;
+    }
+    return 0;
+}
+
+static const uint8_t arrow_left[] = {0x08, 0x0C, 0x0E, 0x0F, 0x0E, 0x0C, 0x08}; /* 4x7 */
+static const uint8_t arrow_right[] = {0x01, 0x03, 0x07, 0x0F, 0x07, 0x03, 0x01}; /* 4x7 */
+
+static void draw_menu(Canvas* canvas, const BridgeState* st, bool console, MenuItem selected) {
+    const MenuItem* items;
+    size_t count = menu_list(console, &items);
     canvas_set_font(canvas, FontSecondary);
 
-    snprintf(engine, sizeof(engine), "Engine: < %s >", bridge_engine_name(st->engine));
-    snprintf(
-        speed, sizeof(speed), "Speed: < %lu kHz >", bridge_speed_khz(st->engine, st->speed));
-    const char* items[MenuCount] = {
-        engine,
-        speed,
-        "SigmaStar: start at power-on",
-        st->console ? "Mode: < UART >" : "Mode: < I2C >",
-    };
-    for(uint8_t i = 0; i < MenuCount; i++) {
-        uint8_t y = 13 + i * 11;
-        if(i == index) {
-            canvas_draw_box(canvas, 0, y, 128, 11);
+    for(size_t i = 0; i < count; i++) {
+        int32_t y = 2 + i * 12;
+        bool current = items[i] == selected;
+        const char* label = "";
+        const char* value = NULL; /* of a setting */
+        bool opens = false; /* leads to another screen */
+        char speed[24];
+
+        switch(items[i]) {
+        case MenuSigmaStar:
+            label = "Start SigmaStar ISP";
+            opens = true;
+            break;
+        case MenuMode:
+            label = console ? "Switch to I2C" : "Switch to UART console";
+            break;
+        case MenuEngine:
+            label = "Engine";
+            value = bridge_engine_name(st->engine);
+            break;
+        case MenuSpeed: {
+            label = "Speed";
+            uint32_t khz = bridge_speed_khz(st->engine, st->speed);
+            /* 400 kHz needs stronger pull-ups than the internal ones. */
+            bool pull_ups = current && st->engine == BridgeEngineHw && st->speed == 2;
+            snprintf(speed, sizeof(speed), "%lu kHz%s", khz, pull_ups ? ", ext. PU" : "");
+            value = speed;
+            break;
+        }
+        case MenuWiring:
+            label = "Wiring";
+            opens = true;
+            break;
+        }
+
+        if(current) {
+            canvas_draw_rbox(canvas, 0, y, 128, 12, 1);
             canvas_set_color(canvas, ColorWhite);
         }
-        canvas_draw_str(canvas, 2, y + 9, items[i]);
+        canvas_draw_str(canvas, 4, y + 9, label);
+        if(value && current) {
+            int32_t left = 117 - canvas_string_width(canvas, value) - 7;
+            canvas_draw_xbm(canvas, left, y + 2, 4, 7, arrow_left);
+            canvas_draw_str_aligned(canvas, 117, y + 9, AlignRight, AlignBottom, value);
+        } else if(value) {
+            canvas_draw_str_aligned(canvas, 124, y + 9, AlignRight, AlignBottom, value);
+        }
+        if(opens || (value && current)) canvas_draw_xbm(canvas, 120, y + 2, 4, 7, arrow_right);
         canvas_set_color(canvas, ColorBlack);
     }
-    canvas_draw_str(canvas, 0, 62, "Back: status");
+}
+
+static void draw_wiring_row(
+    Canvas* canvas, int32_t y, const char* signal, const char* pin, const char* detail) {
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str(canvas, 2, y, signal);
+    canvas_draw_str_aligned(canvas, 126, y, AlignRight, AlignBottom, detail);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 52, y, pin);
+}
+
+static void draw_wiring(Canvas* canvas) {
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, "Wiring");
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, "3.3 V logic");
+    canvas_draw_line(canvas, 2, 12, 125, 12);
+
+    draw_wiring_row(canvas, 23, "Board TX", "15", "SDA / RX");
+    draw_wiring_row(canvas, 33, "Board RX", "16", "SCL / TX");
+    draw_wiring_row(canvas, 43, "GND", "18", "or 8, 11");
+
+    canvas_draw_line(canvas, 2, 45, 125, 45);
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str(canvas, 2, 54, "400 kHz: 10k from 15 and");
+    canvas_draw_str(canvas, 2, 62, "16 to 3V3 (pin 9)");
 }
 
 static void draw_isp_result_row(Canvas* canvas, int32_t y, const char* label, const char* value) {
@@ -365,7 +442,10 @@ static void draw_callback(Canvas* canvas, void* context) {
         draw_status(canvas, &st);
         break;
     case ScreenMenu:
-        draw_menu(canvas, &st, app->menu_index);
+        draw_menu(canvas, &st, app->menu_console, app->menu_item);
+        break;
+    case ScreenWiring:
+        draw_wiring(canvas);
         break;
     case ScreenSigmaStar:
     case ScreenSigmaStarDetails:
@@ -407,35 +487,40 @@ static bool handle_input(App* app, const InputEvent* input) {
         if(key == InputKeyOk) app->screen = ScreenMenu;
         break;
 
-    case ScreenMenu:
+    case ScreenMenu: {
+        const MenuItem* items;
+        size_t count = menu_list(app->menu_console, &items);
+        size_t position = menu_position(items, count, app->menu_item);
+        bool change = key == InputKeyLeft || key == InputKeyRight;
+        bool run = key == InputKeyOk && input->type == InputTypeShort;
+
         if(key == InputKeyBack) {
             app->screen = ScreenStatus;
         } else if(key == InputKeyUp) {
-            app->menu_index = (app->menu_index + MenuCount - 1) % MenuCount;
+            app->menu_item = items[(position + count - 1) % count];
         } else if(key == InputKeyDown) {
-            app->menu_index = (app->menu_index + 1) % MenuCount;
-        } else if(app->menu_index == MenuEngine) {
-            if(key == InputKeyLeft || key == InputKeyRight || key == InputKeyOk) {
-                bridge_set_engine(
-                    app->bridge,
-                    st.engine == BridgeEngineBitbang ? BridgeEngineHw : BridgeEngineBitbang);
-            }
-        } else if(app->menu_index == MenuSpeed) {
-            if(key == InputKeyLeft) {
-                bridge_set_speed(
-                    app->bridge, (st.speed + BRIDGE_SPEED_COUNT - 1) % BRIDGE_SPEED_COUNT);
-            } else if(key == InputKeyRight || key == InputKeyOk) {
-                bridge_set_speed(app->bridge, (st.speed + 1) % BRIDGE_SPEED_COUNT);
-            }
-        } else if(app->menu_index == MenuSigmaStar && key == InputKeyOk) {
+            app->menu_item = items[(position + 1) % count];
+        } else if(app->menu_item == MenuEngine && change) {
+            bridge_set_engine(
+                app->bridge,
+                st.engine == BridgeEngineBitbang ? BridgeEngineHw : BridgeEngineBitbang);
+        } else if(app->menu_item == MenuSpeed && change) {
+            uint8_t step = key == InputKeyRight ? 1 : BRIDGE_SPEED_COUNT - 1;
+            bridge_set_speed(app->bridge, (st.speed + step) % BRIDGE_SPEED_COUNT);
+        } else if(app->menu_item == MenuSigmaStar && run) {
             app->ss_attempt = bridge_ss_arm(app->bridge);
             app->screen = ScreenSigmaStar;
-        } else if(app->menu_index == MenuMode && input->type == InputTypeShort) {
-            if(key == InputKeyLeft || key == InputKeyRight || key == InputKeyOk) {
-                bridge_set_console(app->bridge, !st.console);
-                app->screen = ScreenStatus;
-            }
+        } else if(app->menu_item == MenuMode && run) {
+            bridge_set_console(app->bridge, !app->menu_console);
+            app->screen = ScreenStatus;
+        } else if(app->menu_item == MenuWiring && run) {
+            app->screen = ScreenWiring;
         }
+        break;
+    }
+
+    case ScreenWiring:
+        if(key == InputKeyBack) app->screen = ScreenMenu;
         break;
 
     case ScreenSigmaStar:
@@ -459,7 +544,8 @@ int32_t microsnander_app(void* p) {
     UNUSED(p);
     App* app = malloc(sizeof(App));
     app->screen = ScreenStatus;
-    app->menu_index = 0;
+    app->menu_item = MenuSigmaStar;
+    app->menu_console = false;
     app->ss_attempt = 0;
     app->queue = furi_message_queue_alloc(8, sizeof(AppEvent));
     app->bridge = bridge_start(exit_callback, app);
@@ -495,13 +581,17 @@ int32_t microsnander_app(void* p) {
                 running = handle_input(app, &event.input);
             }
         }
+        BridgeState st;
+        bridge_get_state(app->bridge, &st);
         if(app->screen == ScreenSigmaStar || app->screen == ScreenSigmaStarDetails) {
-            BridgeState st;
-            bridge_get_state(app->bridge, &st);
             if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseReady) {
                 app->screen = ScreenStatus;
             }
         }
+        const MenuItem* items;
+        size_t count = menu_list(st.console, &items);
+        app->menu_item = items[menu_position(items, count, app->menu_item)];
+        app->menu_console = st.console;
         view_port_update(app->view_port);
     }
 
