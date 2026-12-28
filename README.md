@@ -36,8 +36,9 @@ Checked on official 1.5.1 with a SigmaStar board on 28 December 2026, partly on 
 same code: screens, menus and dialogs; a 128 KiB NAND read at 400 kHz with 10 kΩ pull-ups,
 compared with a reference; the ISP start from I2C and from UART; the UART boot log (at 115200); and
 **Vibro & sound** (the failure signal was not observed on the device). UART TX to the board was
-not rechecked, and other [baud rates](#baud-rate) were checked only inside the Flipper. The Momentum build was only compiled, not run. The pull-up measurements below were
-made on Momentum `mntm-011` with an earlier version of the app.
+not rechecked, and other [baud rates](#baud-rate) were checked only inside the Flipper. The Momentum
+build was only compiled, not run. The pull-up measurements below were made on Momentum `mntm-011`
+with an earlier version of the app.
 
 ## Build and install
 
@@ -196,8 +197,8 @@ itself are not counted.
 | Wiring | |
 
 Left/Right changes **Engine**, **Speed**, [**Baud rate**](#baud-rate) and
-[**Vibro & sound**](#vibro--sound); **OK** runs the other items. With 400 kHz selected, the highlighted **Speed** row reads `400 kHz, ext. PU`: add
-[external pull-ups](#pull-ups).
+[**Vibro & sound**](#vibro--sound); **OK** runs the other items. With 400 kHz selected, the
+highlighted **Speed** row reads `400 kHz, ext. PU`: add [external pull-ups](#pull-ups).
 
 **Back** on the I2C or UART screen exits the app. The app asks first, on exit, mode switch and ISP
 start (including **Retry**), if the host is busy: in I2C mode, its latest transfer is less than
