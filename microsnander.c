@@ -40,21 +40,39 @@ static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuSignals, MenuW
 #define SETTINGS_MAGIC   0x4D
 #define SETTINGS_VERSION 1
 
-/* sequence_success and sequence_error without the vibration and the notes */
+/* sequence_success and sequence_error without the vibration and the notes. The LED blinks: while
+ * USB powers the Flipper it is already lit by the charging indicator, red or green. A notification
+ * writes all three colors over the indicator, so "off" is dark, and the indicator comes back after
+ * the sequence. The last pause keeps the third flash apart from an indicator of the same color. */
 static const NotificationSequence led_success = {
     &message_display_backlight_on,
     &message_green_255,
-    &message_delay_50,
-    &message_delay_50,
-    &message_delay_50,
-    &message_delay_50,
+    &message_delay_100,
+    &message_green_0,
+    &message_delay_100,
+    &message_green_255,
+    &message_delay_100,
+    &message_green_0,
+    &message_delay_100,
+    &message_green_255,
+    &message_delay_100,
+    &message_green_0,
+    &message_delay_100,
     NULL,
 };
 static const NotificationSequence led_error = {
     &message_display_backlight_on,
     &message_red_255,
     &message_delay_100,
+    &message_red_0,
     &message_delay_100,
+    &message_red_255,
+    &message_delay_100,
+    &message_red_0,
+    &message_delay_100,
+    &message_red_255,
+    &message_delay_100,
+    &message_red_0,
     &message_delay_100,
     NULL,
 };

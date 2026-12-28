@@ -161,7 +161,8 @@ The top line of the I2C and UART screens shows the USB state: `USB: off`, `USB: 
 | Wiring | |
 
 Left/Right changes **Engine**, **Speed** and [**Vibro & sound**](#vibro--sound); **OK** runs the
-other items. With 400 kHz selected, the highlighted **Speed** row reads `400 kHz, ext. PU`: add [external pull-ups](#pull-ups).
+other items. With 400 kHz selected, the highlighted **Speed** row reads `400 kHz, ext. PU`: add
+[external pull-ups](#pull-ups).
 
 **Back** on the I2C or UART screen exits the app. The app asks first, on exit, mode switch and ISP
 start (including **Retry**), if the host is busy: in I2C mode, its latest transfer is less than
@@ -187,8 +188,9 @@ or probe. A start done by the host does not set it.
 ### Vibro & sound
 
 `On` (the default): the app vibrates and plays sounds during an ISP start. `Off`: it does neither,
-and only the LED shows success (green) or failure (red). The Flipper's own notification settings
-are not changed and still apply.
+and only the LED shows success (three green flashes) or failure (three red flashes), visible over
+the charging indicator while USB powers the Flipper. The Flipper's own notification settings are
+not changed and still apply.
 
 This is the only setting kept between launches. The app writes it on exit, if it has changed, to
 `apps_data/microsnander/settings` on the SD card (the folder is named after the FAP file). Without
@@ -212,8 +214,9 @@ loader runs, which blocks the ISP, so it has to be enabled within a few ms of po
 
 The Flipper vibrates at step 2 and signals success or failure (subject to its notification
 settings and [**Vibro & sound**](#vibro--sound)), so you can watch the board. **Left** or **Back**
-cancels the wait and returns to the menu. The app polls 0x49 every ~0.2 ms (back to back at the slower speeds) and always uses
-bit-bang at the current speed code, then restores the selected engine.
+cancels the wait and returns to the menu. The app polls 0x49 every ~0.2 ms (back to back at the
+slower speeds) and always uses bit-bang at the current speed code, then restores the selected
+engine.
 
 **`ISP start failed`** (no valid flash ID) shows the sequence time, the results for the debug port
 (0x59) and the ISP bridge (0x49), `OK` or the number of steps passed, and the flash ID or its
