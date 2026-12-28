@@ -108,6 +108,8 @@ struct Bridge {
     volatile uint32_t uart_baud_req; /* menu setting */
     volatile uint32_t host_baud; /* the host's last rate within the limits */
     volatile uint32_t usb_rx_baud; /* UART rate for the unread USB packet, 0: no packet */
+    volatile bool usb_rx_first; /* the unread USB packet is the first one after opening the port */
+    volatile bool usb_first; /* no packet has come since the port was opened or UART mode began */
 
     uint8_t rx[2 + 255];
     size_t rx_len;
@@ -369,6 +371,8 @@ static void cdc_rx(void* context) {
     Bridge* b = context;
     /* The endpoint takes no other packet until this one is read. */
     b->usb_rx_baud = uart_target_baud(b);
+    b->usb_rx_first = b->usb_first;
+    b->usb_first = false;
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtCdcRx);
 }
 
@@ -383,7 +387,10 @@ static void cdc_ctrl_line(void* context, CdcCtrlLine lines) {
     Bridge* b = context;
     bool open = (lines & CdcCtrlLineDTR) != 0;
     FURI_CRITICAL_ENTER();
-    if(open && !b->usb_port_open) b->uart_lost_bytes = 0;
+    if(open && !b->usb_port_open) {
+        b->uart_lost_bytes = 0;
+        b->usb_first = true;
+    }
     b->usb_port_open = open;
     FURI_CRITICAL_EXIT();
 }
@@ -492,27 +499,40 @@ static void uart_stop(Bridge* b) {
     furi_hal_bus_disable(FuriHalBusLPUART1);
 }
 
+/** UART console -> I2C. USB stays connected. */
+static void leave_console(Bridge* b) {
+    uart_stop(b);
+    engine_activate(b, b->st.engine);
+    furi_mutex_acquire(b->mutex, FuriWaitForever);
+    b->st.console = false;
+    furi_mutex_release(b->mutex);
+    b->rx_len = 0;
+}
+
 static void set_console(Bridge* b, bool console) {
     if(b->st.console == console) return;
 
     bool busy = console && !uart_start(b);
     if(!console) {
-        uart_stop(b);
-        engine_activate(b, b->st.engine);
+        leave_console(b);
+    } else {
+        furi_mutex_acquire(b->mutex, FuriWaitForever);
+        if(busy) b->st.uart_failures++;
+        b->st.console = !busy;
+        furi_mutex_release(b->mutex);
     }
-    furi_mutex_acquire(b->mutex, FuriWaitForever);
-    if(busy) b->st.uart_failures++;
-    b->st.console = console && !busy;
-    furi_mutex_release(b->mutex);
 
     if(!busy) {
         /* Discard any queued host bytes before the endpoint starts speaking the other protocol. */
         b->rx_len = 0;
+        b->usb_first = true;
         furi_hal_usb_reinit();
     }
 }
 
-static void uart_bridge(Bridge* b, bool read_usb) {
+/** Returns true if the host has greeted the app: the first packet after opening the port is HELLO.
+ * It is not sent to the board, and no more of the board's data to the host. */
+static bool uart_bridge(Bridge* b, bool read_usb) {
     /* At full speed as much comes in while one USB packet goes out, and more if other threads run
      * in between. The host gets up to four packets per pass, so that uart_rx does not overflow. */
     uint8_t data[4 * CDC_DATA_SZ];
@@ -521,8 +541,11 @@ static void uart_bridge(Bridge* b, bool read_usb) {
         int32_t len = furi_hal_cdc_receive(I2CB_CDC_CH, data, CDC_DATA_SZ);
         /* 0: the packet has just come, its interrupt is still pending */
         uint32_t baud = b->usb_rx_baud ? b->usb_rx_baud : uart_target_baud(b);
+        bool first = b->usb_rx_baud ? b->usb_rx_first : b->usb_first;
+        if(len > 0 && !b->usb_rx_baud) b->usb_first = false;
         b->usb_rx_baud = 0;
         FURI_CRITICAL_EXIT();
+        if(first && len == 2 && data[0] == CMD_HELLO && data[1] == 0) return true;
         if(len > 0) {
             /* The rate may have been changed after this packet was received. */
             uart_set_baud(b, baud);
@@ -551,6 +574,7 @@ static void uart_bridge(Bridge* b, bool read_usb) {
     if(!furi_stream_buffer_is_empty(b->uart_rx)) {
         furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
     }
+    return false;
 }
 
 /* ---------------------------------------------------------------- Protocol */
@@ -605,6 +629,8 @@ static void ss_handoff_to_usb(Bridge* b) {
     furi_mutex_release(b->mutex);
 }
 
+static bool ss_isp_answers(Bridge* b);
+
 /** Handles one complete request, returns true if the app should exit. */
 static bool handle_request(Bridge* b, uint8_t cmd, const uint8_t* p, uint8_t len) {
     uint8_t* resp = b->tx;
@@ -640,6 +666,11 @@ static bool handle_request(Bridge* b, uint8_t cmd, const uint8_t* p, uint8_t len
             FURI_LOG_D(
                 TAG, "W %02X n=%u st=%u %luus", p[0], len - 1, status,
                 (DWT->CYCCNT - t) / furi_hal_cortex_instructions_per_microsecond());
+            /* An ISP that is on already refuses its start: the host gets OK if it works. */
+            if(status != BRIDGE_ST_OK && p[0] == SS_BRIDGE_ADDR && len == 6 &&
+               memcmp(p + 1, "MSTAR", 5) == 0 && ss_isp_answers(b)) {
+                status = BRIDGE_ST_OK;
+            }
             record_i2c_transfer(b, BridgeI2cWrite, p[0], len - 1, status);
         }
         break;
@@ -656,6 +687,14 @@ static bool handle_request(Bridge* b, uint8_t cmd, const uint8_t* p, uint8_t len
             FURI_LOG_D(
                 TAG, "R %02X n=%u st=%u %luus", p[0], p[1], status,
                 (DWT->CYCCNT - t) / furi_hal_cortex_instructions_per_microsecond());
+            /* The debug port may be silent with the ISP on. microsnander probes it right after
+             * 0x49 and would start the ISP again; a bus scan comes from 0x58 and gets the truth. */
+            const BridgeI2cTransfer* last = &b->st.i2c_last;
+            if(status != BRIDGE_ST_OK && p[0] == SS_DEBUG_ADDR && p[1] == 0 && b->st.isp_ready &&
+               last->operation == BridgeI2cProbe && last->address == SS_BRIDGE_ADDR &&
+               last->status == BRIDGE_ST_OK && ss_isp_answers(b)) {
+                status = BRIDGE_ST_OK;
+            }
             BridgeI2cOperation operation = p[1] == 0 ? BridgeI2cProbe : BridgeI2cRead;
             record_i2c_transfer(b, operation, p[0], p[1], status);
         }
@@ -762,16 +801,32 @@ static bool ss_flash_id_valid(const uint8_t id[2]) {
     return !(id[0] == 0xFF && id[1] == 0xFF) && !(id[0] == 0x00 && id[1] == 0x00);
 }
 
-static void ss_detect_isp(Bridge* b) {
-    if(probe(b, SS_BRIDGE_ADDR, SS_XFER_TIMEOUT_US) != BRIDGE_ST_OK) return;
-
-    /* An ACK alone also occurs before ISP starts. Use the existing read-ID sequence. */
-    uint8_t id[2] = {0};
+/** The read-ID part of the start sequence, with the end of the command. */
+static bool ss_read_id(Bridge* b, uint8_t id[2]) {
     bool read_ok = ss_step_xfer(b, &ss_steps[SS_STEP_ID_COMMAND], NULL) == BRIDGE_ST_OK &&
                    ss_step_xfer(b, &ss_steps[SS_STEP_ID_READ_MODE], NULL) == BRIDGE_ST_OK &&
                    ss_step_xfer(b, &ss_steps[SS_STEP_ID], id) == BRIDGE_ST_OK;
     uint8_t end_status = ss_step_xfer(b, &ss_steps[SS_STEP_END], NULL);
-    if(!read_ok || end_status != BRIDGE_ST_OK || !ss_flash_id_valid(id)) return;
+    return read_ok && end_status == BRIDGE_ST_OK && ss_flash_id_valid(id);
+}
+
+/** Is the ISP on? For a host's request that failed: 0x49 has a command to end first, and a device
+ * that refuses the end gets nothing more. Takes 0.1 s at most. */
+static bool ss_isp_answers(Bridge* b) {
+    uint8_t id[2] = {0};
+    bool ready = ss_step_xfer(b, &ss_steps[SS_STEP_END], NULL) == BRIDGE_ST_OK && ss_read_id(b, id);
+    furi_mutex_acquire(b->mutex, FuriWaitForever);
+    b->st.isp_ready = ready;
+    furi_mutex_release(b->mutex);
+    return ready;
+}
+
+static void ss_detect_isp(Bridge* b) {
+    if(probe(b, SS_BRIDGE_ADDR, SS_XFER_TIMEOUT_US) != BRIDGE_ST_OK) return;
+
+    /* An ACK alone also occurs before ISP starts. */
+    uint8_t id[2] = {0};
+    if(!ss_read_id(b, id)) return;
 
     furi_mutex_acquire(b->mutex, FuriWaitForever);
     b->st.isp_ready = true;
@@ -925,7 +980,10 @@ static int32_t bridge_worker(void* context) {
         bool read_usb = (events & EvtCdcRx) || furi_get_tick() - last_rx_poll >= RX_POLL_MS;
         if(read_usb) last_rx_poll = furi_get_tick();
         if(b->st.console) {
-            uart_bridge(b, read_usb);
+            if(uart_bridge(b, read_usb)) {
+                leave_console(b);
+                handle_request(b, CMD_HELLO, NULL, 0);
+            }
             continue;
         }
         if(read_usb) usb_receive(b);

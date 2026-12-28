@@ -12,6 +12,17 @@ raw serial bytes in both directions, always 8N1; there the port's line coding se
 modes. Starting the SigmaStar ISP from the menu in UART mode switches the app to I2C mode, where it
 stays.
 
+A host can also leave UART mode by greeting the app: if the first USB packet after the port is
+opened (DTR goes on), or after UART mode begins, is exactly a HELLO request (`01 00`, nothing more,
+not split), the app switches to I2C mode and answers it. USB does not reconnect, the port stays
+open, and the greeting does not go to the board. Any other first packet, and a HELLO after it, are
+serial data for the board. The app does not return to UART mode by itself.
+
+Data from the board that the app has not passed to USB by then is dropped. What it has passed (up to
+one packet of 64 bytes in the endpoint, and whatever the host's system has buffered) cannot be taken
+back and comes before the answer. So a host should drain the port before HELLO, and if the board
+keeps printing, a first HELLO may still get a wrong answer; a second attempt is then in I2C mode.
+
 - USB CDC ACM of the Flipper, VID:PID 0483:5740, **CDC channel 0** in the single-CDC config.
   While the app runs it takes channel 0 away from the CLI (as the GPIO → USB-UART bridge app
   does for channel 0) and gives it back on exit. Host side: the data interface's two bulk
@@ -43,7 +54,7 @@ running) must say so plainly: "start the microsnander app on the Flipper".
 | 0x06 | EXIT | — | — (the app sends the response, then exits and gives CDC channel 0 back to the CLI, as Back does) |
 
 - One WRITE or READ is exactly one I2C transaction: START, address, data, STOP. No repeated
-  start, no combined transactions.
+  start, no combined transactions. There are two exceptions, see "An ISP that is on already".
 - READ with n = 0 is the address probe: the address goes with the **read** bit, one byte is
   read and NACKed, the data is dropped; status 0 if the address was ACKed, 1 if not. (A
   zero-length transfer is not used: some controllers report it as done for every address.)
@@ -56,6 +67,26 @@ running) must say so plainly: "start the microsnander app on the Flipper".
 - A request cut off partway (a killed host, or a modem manager sending "AT\r", which reads as
   cmd 0x41 len 0x54) is dropped once no new bytes have come for ~100 ms, so the next request
   is parsed from its first byte.
+
+## An ISP that is on already
+
+An ISP bridge that is on refuses to be started again, and its debug port may not answer. For a host
+that attaches to it these are not errors, so in two cases the app checks the ISP before it answers:
+
+- WRITE of exactly `"MSTAR"` to 0x49 that fails;
+- the address probe of 0x59 that fails, if the app shows **ISP: OK** and the host's previous WRITE
+  or READ was a successful probe of 0x49. (In a scan of all addresses the previous one is 0x58, so a
+  scan gets the real answer.)
+
+The request itself always goes to the bus first; if it succeeds, nothing is added. The check is 0x49
+WRITE 12 (the end of a command that may be open), and only if that is acknowledged 0x49 WRITE
+10 9F 00, WRITE 11, READ 2, WRITE 12, on the selected engine and speed. If all of it passes and the
+flash ID is not FF FF or 00 00, the response has status 0 and the app shows **ISP: OK**. Otherwise
+the response has the status of the original request and the app shows **ISP: ?**. The check adds
+at most ~0.1 s. The app counts the request once, with the status that the host got.
+
+These transactions are sent to 0x49 in no other case, except the check at app launch and the
+on-device start: an ordinary I2C device may have this address.
 
 ## I2C engines (app side)
 
@@ -126,13 +157,14 @@ asks for confirmation if the host's last I2C transaction is less than 2 s old (i
 the host has the port open).
 
 The I2C status screen shows **ISP: OK** after a successful start, or if at app launch the flash ID
-reads through an already-active bridge. It changes to **ISP: ?** when a new start begins or
-fails, or when a USB READ or probe of 0x49 ends with status 1 or 3 (a failed WRITE does not
-count). `?` means that the app has not confirmed the ISP, not that it is off. STATE is separate:
-isp_started reports only a successful on-device start and is not cleared while the app runs.
+reads through an already-active bridge. It changes to **ISP: ?** when a new start begins or fails,
+or when a USB READ or probe of 0x49 ends with status 1 or 3 (a failed WRITE does not count). A check
+for the host (see "An ISP that is on already") sets it either way. `?` means that the app has not
+confirmed the ISP, not that it is off. STATE is separate: isp_started reports only a successful
+on-device start and is not cleared while the app runs.
 
-The bus stays usable over USB after it: microsnander's own attach then sees its MSTAR refused
-("bridge on already"), ends the command and goes on — that is expected.
+The bus stays usable over USB after it: microsnander's own attach then gets OK for its MSTAR,
+although the bridge refuses it (see "An ISP that is on already").
 
 Measured on the G3 through a Raspberry Pi (i2c-gpio, ~25-40 kHz): with the old microsnander,
 which sent 0x11 before every read call, the SPI NAND read as `24 24 24`; one 0x11 per command

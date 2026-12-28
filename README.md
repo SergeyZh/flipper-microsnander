@@ -95,6 +95,11 @@ started. The display backlight stays on while the app runs on USB power.
 Close the terminal and choose **Switch to I2C** to return. USB reconnects on each switch.
 **Start SigmaStar ISP** also works from UART mode: it switches the app to I2C, where it stays.
 
+microsnander needs no manual switch: close the terminal and run it. If the first packet after the
+port is opened is exactly microsnander's greeting (`01 00`), the app switches to I2C by itself,
+without reconnecting USB; the greeting does not go to the board. Anything else, and the same bytes
+later, goes to the board as usual. The app does not return to UART by itself.
+
 #### Baud rate
 
 The menu item **Baud rate** (Left/Right) sets the UART rate; it takes effect at once:
@@ -217,7 +222,8 @@ It is set when the app finds the ISP bridge already on at launch (it reads the f
 **Start SigmaStar ISP** succeeds. It is cleared when a new start begins (even if you then cancel
 it) or fails, and when a host read or probe of 0x49 fails (NACK or bus error). A failed write does
 not clear it. The app does not poll the board: after a power-off `ISP: OK` stays until such a read
-or probe. A start done by the host does not set it.
+or probe. A start done by the host does not set it. When the app checks the flash ID for
+microsnander (see [Use with microsnander](#use-with-microsnander)), the result sets or clears it.
 
 `ISP: ?` means that the app has not confirmed the ISP, not that the ISP is off.
 
@@ -267,7 +273,8 @@ The `-P flipper` programmer comes with the microsnander fork
 [SergeyZh/microsnander](https://github.com/SergeyZh/microsnander/tree/flipper), branch `flipper`
 (offered to OpenIPC/microsnander as a pull request).
 
-1. Start the **microsnander** app on the Flipper. If it shows `ISP: OK`, go to step 3.
+1. Start the **microsnander** app on the Flipper. If it shows `ISP: OK`, go to step 3. UART mode is
+   fine too: microsnander switches the app to I2C.
 2. Run [Start SigmaStar ISP](#start-sigmastar-isp).
 3. Once `ISP ready` or `ISP: OK` appears, run microsnander on the host, for example:
 
@@ -275,8 +282,11 @@ The `-P flipper` programmer comes with the microsnander fork
    microsnander -P flipper -m sigmastar -S 400K <the usual microsnander options>
    ```
 
-   After the on-device start microsnander's own MSTAR is refused ("bridge on already"); it goes
-   on, that is expected.
+   An ISP that is on already refuses microsnander's own start, and the debug port 0x59 may be
+   silent. The app then reads the flash ID and, if it is valid, answers OK, so microsnander prints
+   no false errors. With the ISP off, microsnander gets the real answers and stops with its message.
+   If the board was printing without pauses when microsnander switched the app from UART mode, it
+   may say `does not answer as the microsnander app`: run it again, the app is in I2C mode by then.
 4. Press **Back** on the Flipper to leave the app (it asks first right after a transfer); the CLI
    comes back on the USB port.
 

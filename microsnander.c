@@ -971,6 +971,11 @@ int32_t microsnander_app(void* p) {
             app->uart_failures = st.uart_failures;
             show_dialog(app, &uart_unavailable);
         }
+        /* The host has switched the app to I2C: a question about the UART console is out of date. */
+        if(app->screen == ScreenDialog && app->dialog->confirm && app->menu_console &&
+           !st.console) {
+            app->screen = ScreenStatus;
+        }
         const MenuItem* items;
         size_t count = menu_list(st.console, &items);
         app->menu_item = items[menu_position(items, count, app->menu_item)];
