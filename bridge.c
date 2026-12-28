@@ -504,7 +504,6 @@ static void record_i2c_transfer(
     b->st.i2c_last = (BridgeI2cTransfer){
         .operation = operation,
         .address = address,
-        .length = length,
         .status = status,
         .tick = furi_get_tick(),
     };
@@ -515,6 +514,10 @@ static void record_i2c_transfer(
         b->st.nacks++;
     } else if(status == BRIDGE_ST_BUS_ERROR) {
         b->st.bus_errors++;
+    }
+    /* A refused WRITE is normal: microsnander sends MSTAR to a bridge that is on already. */
+    if(address == SS_BRIDGE_ADDR && operation != BridgeI2cWrite && status != BRIDGE_ST_OK) {
+        b->st.isp_ready = false;
     }
     furi_mutex_release(b->mutex);
 }

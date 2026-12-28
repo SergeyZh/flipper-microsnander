@@ -7,6 +7,10 @@
 #include <notification/notification_messages.h>
 #include <power/power_service/power.h>
 
+/* From the SDK's libu8g2.a (fap_libs): the firmware API does not export them. */
+extern const uint8_t u8g2_font_t0_11b_mr[]; /* bold, 6 px per character */
+extern const uint8_t u8g2_font_4x6_mn[]; /* digits, 4 px per character */
+
 typedef enum {
     ScreenStatus,
     ScreenMenu,
@@ -73,12 +77,14 @@ static void draw_link_header(Canvas* canvas, const BridgeState* st, const char* 
     canvas_draw_str(canvas, 2, 9, title);
     canvas_set_font(canvas, FontSecondary);
     const char* usb = !st->usb_connected ? "USB: off" : st->usb_port_open ? "USB: open" : "USB: on";
-    canvas_draw_str_aligned(canvas, 128, 9, AlignRight, AlignBottom, usb);
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, usb);
 }
 
 static void draw_status_subtitle(Canvas* canvas, const char* left, const char* right) {
     canvas_draw_str(canvas, 2, 20, left);
-    canvas_draw_str_aligned(canvas, 128, 20, AlignRight, AlignBottom, right);
+    /* "HW 400 kHz" with "W 0x49 BUS ERR" needs the right margin for a visible gap. */
+    bool tight = canvas_string_width(canvas, left) + canvas_string_width(canvas, right) > 121;
+    canvas_draw_str_aligned(canvas, tight ? 128 : 126, 20, AlignRight, AlignBottom, right);
     canvas_draw_line(canvas, 2, 24, 125, 24);
 }
 
@@ -88,100 +94,77 @@ static void draw_byte_counter(
     char* end = text + sizeof(text) - 1;
     const char* digits = format_grouped_number(end, bytes);
 
-    const int32_t left = 0;
-    const int32_t right = 128;
+    canvas_set_custom_u8g2_font(canvas, u8g2_font_t0_11b_mr);
+    canvas_draw_str(canvas, 2, y, label);
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, left, y, label);
-    int32_t label_end = left + canvas_string_width(canvas, label);
-    if(detail) {
-        canvas_set_font(canvas, FontSecondary);
-        canvas_draw_str(canvas, label_end + 1, y, detail);
-        label_end += 1 + canvas_string_width(canvas, detail);
-    }
-    uint16_t column_width = right - label_end - 2;
+    canvas_draw_str(canvas, 14, y, ":");
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str(canvas, 17, y, detail);
 
-    canvas_set_font(canvas, FontPrimary);
-    if(canvas_string_width(canvas, digits) > column_width) {
-        canvas_set_font(canvas, FontSecondary);
-    }
-    if(canvas_string_width(canvas, digits) <= column_width) {
-        canvas_draw_str_aligned(canvas, right, y, AlignRight, AlignBottom, digits);
-        return;
-    }
-
-    /* Compact 3×7 digits keep the entire 64-bit total in the right column. */
-    static const uint8_t glyphs[][7] = {
-        {7, 5, 5, 5, 5, 5, 7}, /* 0 */
-        {2, 3, 2, 2, 2, 2, 3}, /* 1 */
-        {7, 4, 4, 7, 1, 1, 7}, /* 2 */
-        {7, 4, 4, 7, 4, 4, 7}, /* 3 */
-        {5, 5, 5, 7, 4, 4, 4}, /* 4 */
-        {7, 1, 1, 7, 4, 4, 7}, /* 5 */
-        {7, 1, 1, 7, 5, 5, 7}, /* 6 */
-        {7, 4, 4, 2, 2, 1, 1}, /* 7 */
-        {7, 5, 5, 7, 5, 5, 7}, /* 8 */
-        {7, 5, 5, 7, 4, 4, 7}, /* 9 */
-    };
-    int32_t x = right + 1;
+    /* Fixed digit cells line up between rows. Only longer totals need the small font. */
+    bool small = bytes > 999999999999ULL;
+    canvas_set_custom_u8g2_font(canvas, small ? u8g2_font_4x6_mn : u8g2_font_t0_11b_mr);
+    int32_t x = 127;
     while(end != digits) {
         char digit = *--end;
         if(digit == ' ') {
-            x--;
+            x -= small ? 1 : 3;
         } else {
-            uint8_t width = digit == '1' ? 2 : 3;
-            x -= width + 1;
-            canvas_draw_xbm(canvas, x, y - 7, width, 7, glyphs[digit - '0']);
+            x -= small ? 4 : 6;
+            canvas_draw_glyph(canvas, x, y, digit);
         }
     }
 }
 
+static void format_error_count(char* text, size_t size, const char* label, uint32_t count) {
+    if(count > 99) {
+        snprintf(text, size, "%s>99", label);
+    } else {
+        snprintf(text, size, "%s %lu", label, count);
+    }
+}
+
 static void draw_i2c_status(Canvas* canvas, const BridgeState* st) {
-    char line[40];
+    char line[24];
+    char transfer[24];
+    canvas_draw_str(canvas, 22, 9, st->isp_ready ? "ISP: OK" : "ISP: no");
+
     const BridgeI2cTransfer* last = &st->i2c_last;
     bool active = last->operation != BridgeI2cNone &&
                   furi_get_tick() - last->tick < furi_ms_to_ticks(600);
-    canvas_draw_str(canvas, 24, 9, active ? "Active" : "Idle");
+    if(st->uart_busy && !active) {
+        snprintf(transfer, sizeof(transfer), "UART pins busy");
+    } else if(last->operation == BridgeI2cNone) {
+        snprintf(transfer, sizeof(transfer), "No transfers");
+    } else {
+        snprintf(
+            transfer,
+            sizeof(transfer),
+            "%c 0x%02X %s",
+            last->operation == BridgeI2cWrite ? 'W' :
+            last->operation == BridgeI2cRead  ? 'R' :
+                                                'P',
+            last->address,
+            last->status == BRIDGE_ST_OK   ? "OK" :
+            last->status == BRIDGE_ST_NACK ? "NACK" :
+                                             "BUS ERR");
+    }
     snprintf(
         line,
         sizeof(line),
-        "%s, %lu kHz",
-        bridge_engine_name(st->engine),
+        "%s %lu kHz",
+        st->engine == BridgeEngineHw ? "HW" : "BB",
         bridge_speed_khz(st->engine, st->speed));
-    draw_status_subtitle(canvas, line, "Bytes");
+    draw_status_subtitle(canvas, line, transfer);
 
-    draw_byte_counter(canvas, 34, "WRITE", NULL, st->i2c_write_bytes);
-    draw_byte_counter(canvas, 43, "READ", NULL, st->i2c_read_bytes);
+    draw_byte_counter(canvas, 36, "WR", "bytes", st->i2c_write_bytes);
+    draw_byte_counter(canvas, 49, "RD", "bytes", st->i2c_read_bytes);
+
     canvas_set_font(canvas, FontSecondary);
-
-    if(st->uart_busy && !active) {
-        canvas_draw_str(canvas, 2, 52, "UART pins busy");
-    } else if(last->operation == BridgeI2cNone) {
-        canvas_draw_str(canvas, 2, 52, "SDA 15 / SCL 16");
-    } else {
-        const char* result = last->status == BRIDGE_ST_OK     ? "OK" :
-                             last->status == BRIDGE_ST_NACK ? "NACK" :
-                                                               "BUS ERR";
-        if(last->operation == BridgeI2cProbe) {
-            snprintf(line, sizeof(line), "Probe 0x%02X  %s", last->address, result);
-        } else {
-            snprintf(
-                line,
-                sizeof(line),
-                "%c 0x%02X  %uB  %s",
-                last->operation == BridgeI2cWrite ? 'W' : 'R',
-                last->address,
-                last->length,
-                result);
-        }
-        canvas_draw_str(canvas, 2, 52, line);
-    }
-    if(st->isp_ready) canvas_draw_str_aligned(canvas, 128, 52, AlignRight, AlignBottom, "ISP OK");
-
-    snprintf(line, sizeof(line), "NACK %lu%s", MIN(st->nacks, 999UL), st->nacks > 999 ? "+" : "");
-    canvas_draw_str(canvas, 0, 63, line);
-    snprintf(
-        line, sizeof(line), "ERR %lu%s", MIN(st->bus_errors, 999UL), st->bus_errors > 999 ? "+" : "");
-    canvas_draw_str_aligned(canvas, 128, 63, AlignRight, AlignBottom, line);
+    format_error_count(line, sizeof(line), "NACK", st->nacks);
+    canvas_draw_str(canvas, 0, 62, line);
+    format_error_count(line, sizeof(line), "ERR", st->bus_errors);
+    canvas_draw_str_aligned(canvas, 128, 62, AlignRight, AlignBottom, line);
 }
 
 static void draw_status(Canvas* canvas, const BridgeState* st) {
@@ -191,8 +174,8 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
         char line[24];
         snprintf(line, sizeof(line), "%lu 8N1", BRIDGE_UART_BAUD);
         draw_status_subtitle(canvas, line, "Bytes");
-        draw_byte_counter(canvas, 36, "TX:", "Pin 16", st->uart_tx_bytes);
-        draw_byte_counter(canvas, 50, "RX:", "Pin 15", st->uart_rx_bytes);
+        draw_byte_counter(canvas, 36, "TX", "Pin 16", st->uart_tx_bytes);
+        draw_byte_counter(canvas, 49, "RX", "Pin 15", st->uart_rx_bytes);
     } else {
         draw_i2c_status(canvas, st);
     }
