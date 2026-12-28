@@ -32,10 +32,12 @@ On official 1.5.1, the loader rejects the Momentum build with `ApiTooOld`.
 | Official 1.5.1 | 88.2 | `official` | `dist/official-1.5.1/microsnander.fap` |
 | Momentum `mntm-011` | 86.0 | `momentum` | `dist/momentum-mntm-011/microsnander.fap` |
 
-On official 1.5.1, testing with the previous interface covered the USB protocol, return to the
-CLI, UART boot output and TX on pin 16, and switching from UART to the SigmaStar power-on start
-followed by a verified 128 KiB NAND read over hardware I2C at 400 kHz. The pull-up measurements
-below were made on Momentum `mntm-011`.
+Checked on official 1.5.1 with a SigmaStar board on 28 December 2026, partly on test builds of the
+same code: screens, menus and dialogs; a 128 KiB NAND read at 400 kHz with 10 kΩ pull-ups,
+compared with a reference; the ISP start from I2C and from UART; the UART boot log; and
+**Vibro & sound** (the failure signal was not observed on the device). UART TX to the board was
+not rechecked. The Momentum build was only compiled, not run. The pull-up measurements below were
+made on Momentum `mntm-011` with an earlier version of the app.
 
 ## Build and install
 
