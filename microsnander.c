@@ -17,6 +17,7 @@ typedef enum {
     ScreenWiring,
     ScreenSigmaStar,
     ScreenSigmaStarDetails,
+    ScreenDialog,
 } Screen;
 
 typedef enum {
@@ -29,6 +30,69 @@ typedef enum {
 
 static const MenuItem i2c_menu[] = {MenuSigmaStar, MenuMode, MenuEngine, MenuSpeed, MenuWiring};
 static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuWiring};
+
+/* Actions that interrupt the host */
+typedef enum {
+    ActionExit,
+    ActionSwitchToUart,
+    ActionSwitchToI2c,
+    ActionStartIsp,
+} Action;
+
+typedef struct {
+    const char* title;
+    const char* text[2];
+    const char* confirm; /* label of the Right button; NULL: a message closed with OK */
+    Action action; /* what Right does */
+} Dialog;
+
+#define HOST_ACTIVE_MS 2000 /* the host uses the I2C bus if its last operation is newer */
+
+static const Dialog confirm_i2c[] = {
+    [ActionExit] =
+        {"Exit during transfer?",
+         {"Host is using the I2C bus.", "USB will reconnect."},
+         "Exit",
+         ActionExit},
+    [ActionSwitchToUart] =
+        {"Switch to UART now?",
+         {"Host is using the I2C bus.", "USB will reconnect."},
+         "Switch",
+         ActionSwitchToUart},
+    [ActionStartIsp] =
+        {"Start ISP now?",
+         {"Host is using the I2C bus.", "Its next request cancels ISP."},
+         "Start",
+         ActionStartIsp},
+};
+
+static const Dialog confirm_uart[] = {
+    [ActionExit] =
+        {"Exit UART console?",
+         {"Host has the USB port open.", "USB will reconnect."},
+         "Exit",
+         ActionExit},
+    [ActionSwitchToI2c] =
+        {"Switch to I2C now?",
+         {"Host has the USB port open.", "USB will reconnect."},
+         "Switch",
+         ActionSwitchToI2c},
+    [ActionStartIsp] =
+        {"Start ISP now?",
+         {"Host has the USB port open.", "USB will reconnect."},
+         "Start",
+         ActionStartIsp},
+};
+
+static const Dialog isp_cancelled = {
+    .title = "ISP start cancelled",
+    .text = {"Host sent an I2C request", "and took over the bus."},
+};
+
+static const Dialog uart_unavailable = {
+    .title = "UART unavailable",
+    .text = {"LPUART is in use by the", "system. Still in I2C mode."},
+};
 
 typedef enum {
     AppEventInput,
@@ -51,6 +115,10 @@ typedef struct {
      * loop updates this copy: drawing and input handling see the same list. */
     volatile bool menu_console;
     volatile uint32_t ss_attempt;
+    const Dialog* volatile dialog; /* set before switching to ScreenDialog */
+    Screen dialog_origin; /* where "Stay" returns to */
+    bool dialog_pressed; /* a key went down in the dialog, not before it appeared */
+    uint32_t uart_failures; /* already reported */
 } App;
 
 static const char* st_name(uint8_t status) {
@@ -137,11 +205,7 @@ static void draw_i2c_status(Canvas* canvas, const BridgeState* st) {
     canvas_draw_str(canvas, 22, 9, st->isp_ready ? "ISP: OK" : "ISP: no");
 
     const BridgeI2cTransfer* last = &st->i2c_last;
-    bool active = last->operation != BridgeI2cNone &&
-                  furi_get_tick() - last->tick < furi_ms_to_ticks(600);
-    if(st->uart_busy && !active) {
-        snprintf(transfer, sizeof(transfer), "UART pins busy");
-    } else if(last->operation == BridgeI2cNone) {
+    if(last->operation == BridgeI2cNone) {
         snprintf(transfer, sizeof(transfer), "No transfers");
     } else {
         snprintf(
@@ -431,6 +495,20 @@ static void draw_isp_details(Canvas* canvas, const BridgeState* st) {
     canvas_draw_str(canvas, 2, 63, "Back: status");
 }
 
+static void draw_dialog(Canvas* canvas, const Dialog* dialog) {
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str_aligned(canvas, 64, 12, AlignCenter, AlignBottom, dialog->title);
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 64, 28, AlignCenter, AlignBottom, dialog->text[0]);
+    canvas_draw_str_aligned(canvas, 64, 38, AlignCenter, AlignBottom, dialog->text[1]);
+    if(dialog->confirm) {
+        elements_button_left(canvas, "Stay");
+        elements_button_right(canvas, dialog->confirm);
+    } else {
+        elements_button_center(canvas, "OK");
+    }
+}
+
 static void draw_callback(Canvas* canvas, void* context) {
     App* app = context;
     BridgeState st;
@@ -451,13 +529,18 @@ static void draw_callback(Canvas* canvas, void* context) {
     case ScreenSigmaStarDetails:
         if(st.ss_attempt != app->ss_attempt) {
             draw_sigmastar(canvas, &st, true);
-        } else if(st.ss_phase == SsPhaseReady) {
+        } else if(st.ss_phase == SsPhaseTakenOver) {
+            draw_dialog(canvas, &isp_cancelled);
+        } else if(st.ss_phase == SsPhaseReady || st.ss_phase == SsPhaseIdle) {
             draw_status(canvas, &st);
         } else if(app->screen == ScreenSigmaStarDetails) {
             draw_isp_details(canvas, &st);
         } else {
             draw_sigmastar(canvas, &st, false);
         }
+        break;
+    case ScreenDialog:
+        draw_dialog(canvas, app->dialog);
         break;
     }
 }
@@ -474,8 +557,46 @@ static void exit_callback(void* context) {
     furi_message_queue_put(app->queue, &event, FuriWaitForever);
 }
 
+static void show_dialog(App* app, const Dialog* dialog) {
+    app->dialog = dialog;
+    app->dialog_origin = app->screen;
+    app->dialog_pressed = false;
+    app->screen = ScreenDialog;
+}
+
+/** Returns false when the app should exit. */
+static bool run_action(App* app, Action action) {
+    switch(action) {
+    case ActionExit:
+        return false;
+    case ActionSwitchToUart:
+    case ActionSwitchToI2c:
+        bridge_set_console(app->bridge, action == ActionSwitchToUart);
+        app->screen = ScreenStatus;
+        break;
+    case ActionStartIsp:
+        app->ss_attempt = bridge_ss_arm(app->bridge);
+        app->screen = ScreenSigmaStar;
+        break;
+    }
+    return true;
+}
+
+/** Runs the action at once, or asks first while the host is using the bridge. */
+static bool request_action(App* app, const BridgeState* st, Action action) {
+    bool console = app->menu_console; /* the mode `action` was chosen for */
+    bool active = console ? st->usb_connected && st->usb_port_open :
+                            st->i2c_last.operation != BridgeI2cNone &&
+                                furi_get_tick() - st->i2c_last.tick <
+                                    furi_ms_to_ticks(HOST_ACTIVE_MS);
+    if(!active) return run_action(app, action);
+    show_dialog(app, console ? &confirm_uart[action] : &confirm_i2c[action]);
+    return true;
+}
+
 /** Returns false when the app should exit. */
 static bool handle_input(App* app, const InputEvent* input) {
+    if(input->type == InputTypePress) app->dialog_pressed = true;
     if(input->type != InputTypeShort && input->type != InputTypeRepeat) return true;
     InputKey key = input->key;
     BridgeState st;
@@ -483,7 +604,7 @@ static bool handle_input(App* app, const InputEvent* input) {
 
     switch(app->screen) {
     case ScreenStatus:
-        if(key == InputKeyBack) return false;
+        if(key == InputKeyBack) return request_action(app, &st, ActionExit);
         if(key == InputKeyOk) app->screen = ScreenMenu;
         break;
 
@@ -508,11 +629,10 @@ static bool handle_input(App* app, const InputEvent* input) {
             uint8_t step = key == InputKeyRight ? 1 : BRIDGE_SPEED_COUNT - 1;
             bridge_set_speed(app->bridge, (st.speed + step) % BRIDGE_SPEED_COUNT);
         } else if(app->menu_item == MenuSigmaStar && run) {
-            app->ss_attempt = bridge_ss_arm(app->bridge);
-            app->screen = ScreenSigmaStar;
+            return request_action(app, &st, ActionStartIsp);
         } else if(app->menu_item == MenuMode && run) {
-            bridge_set_console(app->bridge, !app->menu_console);
-            app->screen = ScreenStatus;
+            return request_action(
+                app, &st, app->menu_console ? ActionSwitchToI2c : ActionSwitchToUart);
         } else if(app->menu_item == MenuWiring && run) {
             app->screen = ScreenWiring;
         }
@@ -524,17 +644,30 @@ static bool handle_input(App* app, const InputEvent* input) {
         break;
 
     case ScreenSigmaStar:
-        if(key == InputKeyBack) {
+        if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseTakenOver) {
+            break; /* the main loop shows the message first */
+        } else if(key == InputKeyBack) {
             bridge_ss_cancel(app->bridge);
             app->screen = ScreenMenu;
         } else if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseFailed) {
-            if(key == InputKeyOk) app->ss_attempt = bridge_ss_arm(app->bridge);
+            if(key == InputKeyOk) return request_action(app, &st, ActionStartIsp);
             if(key == InputKeyRight) app->screen = ScreenSigmaStarDetails;
         }
         break;
 
     case ScreenSigmaStarDetails:
         if(key == InputKeyBack) app->screen = ScreenSigmaStar;
+        break;
+
+    case ScreenDialog:
+        if(input->type != InputTypeShort || !app->dialog_pressed) break;
+        if(!app->dialog->confirm) {
+            if(key == InputKeyOk || key == InputKeyBack) app->screen = ScreenStatus;
+        } else if(key == InputKeyRight) {
+            return run_action(app, app->dialog->action);
+        } else if(key == InputKeyLeft || key == InputKeyBack) {
+            app->screen = app->dialog_origin;
+        }
         break;
     }
     return true;
@@ -547,6 +680,8 @@ int32_t microsnander_app(void* p) {
     app->menu_item = MenuSigmaStar;
     app->menu_console = false;
     app->ss_attempt = 0;
+    app->dialog = NULL;
+    app->uart_failures = 0;
     app->queue = furi_message_queue_alloc(8, sizeof(AppEvent));
     app->bridge = bridge_start(exit_callback, app);
 
@@ -584,9 +719,16 @@ int32_t microsnander_app(void* p) {
         BridgeState st;
         bridge_get_state(app->bridge, &st);
         if(app->screen == ScreenSigmaStar || app->screen == ScreenSigmaStarDetails) {
-            if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseReady) {
-                app->screen = ScreenStatus;
+            if(st.ss_attempt == app->ss_attempt) {
+                if(st.ss_phase == SsPhaseTakenOver) {
+                    show_dialog(app, &isp_cancelled);
+                } else if(st.ss_phase == SsPhaseReady || st.ss_phase == SsPhaseIdle) {
+                    app->screen = ScreenStatus;
+                }
             }
+        } else if(app->screen != ScreenDialog && st.uart_failures != app->uart_failures) {
+            app->uart_failures = st.uart_failures;
+            show_dialog(app, &uart_unavailable);
         }
         const MenuItem* items;
         size_t count = menu_list(st.console, &items);

@@ -42,8 +42,9 @@ typedef struct {
 typedef enum {
     SsPhaseIdle,
     SsPhaseWaiting,
+    SsPhaseTakenOver, /* a host I2C request ended the waiting */
     SsPhaseReady,
-    SsPhaseFailed,
+    SsPhaseFailed, /* until the host's next I2C request */
 } SsPhase;
 
 #define SS_STEP_COUNT 18
@@ -58,7 +59,7 @@ typedef struct {
 
     /* Bridge */
     bool console;
-    bool uart_busy;
+    uint32_t uart_failures; /* attempts to enter the console while LPUART was in use */
     uint64_t uart_tx_bytes;
     uint64_t uart_rx_bytes;
     BridgeEngine engine; /* selected in the menu; the SigmaStar start always uses bit-bang */

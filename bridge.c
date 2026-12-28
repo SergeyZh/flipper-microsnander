@@ -464,7 +464,7 @@ static void set_console(Bridge* b, bool console) {
         engine_activate(b, b->st.engine);
     }
     furi_mutex_acquire(b->mutex, FuriWaitForever);
-    b->st.uart_busy = busy;
+    if(busy) b->st.uart_failures++;
     b->st.console = console && !busy;
     furi_mutex_release(b->mutex);
 
@@ -544,7 +544,7 @@ static void ss_handoff_to_usb(Bridge* b) {
     /* USB traffic takes over the bus from the temporary power-on engine. */
     engine_activate(b, b->st.engine);
     furi_mutex_acquire(b->mutex, FuriWaitForever);
-    b->st.ss_phase = SsPhaseReady;
+    b->st.ss_phase = b->st.ss_phase == SsPhaseWaiting ? SsPhaseTakenOver : SsPhaseIdle;
     furi_mutex_release(b->mutex);
 }
 
