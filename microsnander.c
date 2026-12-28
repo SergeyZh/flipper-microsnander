@@ -229,7 +229,7 @@ static void format_error_count(char* text, size_t size, const char* label, uint3
 static void draw_i2c_status(Canvas* canvas, const BridgeState* st) {
     char line[24];
     char transfer[24];
-    canvas_draw_str(canvas, 22, 9, st->isp_ready ? "ISP: OK" : "ISP: no");
+    canvas_draw_str(canvas, 22, 9, st->isp_ready ? "ISP: OK" : "ISP: ?");
 
     const BridgeI2cTransfer* last = &st->i2c_last;
     if(last->operation == BridgeI2cNone) {

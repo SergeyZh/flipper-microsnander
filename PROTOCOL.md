@@ -100,7 +100,8 @@ start the bridge within a few ms of power-on, before the IPL prints. The app's m
 1. polls 0x49 with the address probe (READ n = 0) every ~0.2 ms (or back to back when a probe
    takes longer: ~0.4 ms at ~50 kHz);
 2. once 0x49 has been silent ≥ 300 ms (the screen then asks to turn the board on) and answers
-   again (the board was just powered on), runs at once, ignoring individual failures (on the G3 the write of 0x45 fails, the rest pass):
+   again (the board was just powered on), runs at once, ignoring individual failures (on the G3
+   the write of 0x45 fails, the rest pass):
    - 0x59 WRITE "SERDB"
    - 0x59 WRITE 81, 83, 84, 53, 7F, 35, 71 (each a separate one-byte write)
    - 0x59 WRITE 10 00 00 0E 12 00 00; 0x59 WRITE 10 00 00 0E 12 00; 0x59 READ 1 (expect 00)
@@ -123,10 +124,10 @@ asks for confirmation if the host's last I2C transaction is less than 2 s old (i
 the host has the port open).
 
 The I2C status screen shows **ISP: OK** after a successful start, or if at app launch the flash ID
-reads through an already-active bridge. It changes to **ISP: no** when a new start begins or
+reads through an already-active bridge. It changes to **ISP: ?** when a new start begins or
 fails, or when a USB READ or probe of 0x49 ends with status 1 or 3 (a failed WRITE does not
-count). STATE is separate: isp_started reports only a successful on-device start and is not
-cleared while the app runs.
+count). `?` means that the app has not confirmed the ISP, not that it is off. STATE is separate:
+isp_started reports only a successful on-device start and is not cleared while the app runs.
 
 The bus stays usable over USB after it: microsnander's own attach then sees its MSTAR refused
 ("bridge on already"), ends the command and goes on — that is expected.

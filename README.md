@@ -141,7 +141,7 @@ The top line of the I2C and UART screens shows the USB state: `USB: off`, `USB: 
 
 **I2C screen:**
 
-- `ISP: OK` or `ISP: no`, see below;
+- `ISP: OK` or `ISP: ?` (not confirmed), see below;
 - engine and speed (`HW 400 kHz`, `BB 100 kHz`) and the latest transfer: `W` (write), `R` (read)
   or `P` (address probe), the address and `OK`, `NACK` or `BUS ERR`; `No transfers` at first;
 - `WR` and `RD`: data bytes of the host's successful writes and reads;
@@ -180,6 +180,8 @@ It is set when the app finds the ISP bridge already on at launch (it reads the f
 it) or fails, and when a host read or probe of 0x49 fails (NACK or bus error). A failed write does
 not clear it. The app does not poll the board: after a power-off `ISP: OK` stays until such a read
 or probe. A start done by the host does not set it.
+
+`ISP: ?` means that the app has not confirmed the ISP, not that the ISP is off.
 
 ## Start SigmaStar ISP
 
