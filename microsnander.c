@@ -131,7 +131,7 @@ typedef enum {
     IspStageTakenOver,
 } IspStage;
 
-#define ISP_WIRING_HINT_MS 10000 /* on step 2 */
+#define ISP_WIRING_HINT_MS 10000 /* on each step */
 #define ISP_LOG_ROWS       5
 
 typedef enum {
@@ -158,6 +158,7 @@ typedef struct {
     volatile uint32_t ss_attempt;
     volatile size_t log_first; /* first step shown in the ISP log */
     IspStage isp_stage; /* already signalled */
+    volatile uint32_t step1_tick; /* when the attempt started or came back to step 1 */
     const Dialog* volatile dialog; /* set before switching to ScreenDialog */
     Screen dialog_origin; /* where "Stay" returns to */
     bool dialog_pressed; /* a key went down in the dialog or "ISP ready", not before */
@@ -580,7 +581,8 @@ static void format_wait_time(char* text, size_t size, uint32_t ms) {
     }
 }
 
-static void draw_isp_step(Canvas* canvas, const BridgeState* st, IspStage stage) {
+static void
+    draw_isp_step(Canvas* canvas, const BridgeState* st, IspStage stage, uint32_t step1_tick) {
     if(stage == IspStagePowerOff) {
         draw_isp_title(canvas, "Step 1/2", "Turn board power OFF");
         canvas_draw_str_aligned(
@@ -590,6 +592,12 @@ static void draw_isp_step(Canvas* canvas, const BridgeState* st, IspStage stage)
             AlignCenter,
             AlignBottom,
             st->ss_answering ? "0x49 still answers" : "Checking 0x49");
+        /* Without a board, noise on SDA may read as ACK: step 2 and its hint are never reached. */
+        if(st->ss_answering &&
+           furi_get_tick() - step1_tick >= furi_ms_to_ticks(ISP_WIRING_HINT_MS)) {
+            canvas_draw_str_aligned(
+                canvas, 64, 50, AlignCenter, AlignBottom, "Already off? Check wiring");
+        }
     } else if(st->ss_starting) {
         /* The sequence cannot be cancelled: no button. */
         draw_isp_title(canvas, "Step 2/2", "Starting ISP");
@@ -653,7 +661,7 @@ static void draw_callback(Canvas* canvas, void* context) {
     case ScreenSigmaStarLog: {
         IspStage stage = isp_stage(&st, app->ss_attempt);
         if(stage <= IspStagePowerOn) {
-            draw_isp_step(canvas, &st, stage);
+            draw_isp_step(canvas, &st, stage, app->step1_tick);
         } else if(stage == IspStageTakenOver) {
             draw_dialog(canvas, &isp_cancelled);
         } else if(st.ss_phase == SsPhaseIdle) {
@@ -705,6 +713,7 @@ static bool run_action(App* app, Action action) {
     case ActionStartIsp:
         app->ss_attempt = bridge_ss_arm(app->bridge);
         app->isp_stage = IspStagePowerOff;
+        app->step1_tick = furi_get_tick();
         app->screen = ScreenSigmaStar;
         break;
     }
@@ -828,6 +837,7 @@ static void signal_isp_stage(App* app, IspStage stage, NotificationApp* notifica
     bool waited = app->isp_stage <= IspStagePowerOn; /* the attempt had no result yet */
     app->isp_stage = stage;
     app->dialog_pressed = false;
+    if(stage == IspStagePowerOff) app->step1_tick = furi_get_tick();
     bool on = app->signals_on;
     if(stage == IspStagePowerOn) {
         if(on) notification_message(notification, &sequence_single_vibro);
@@ -861,6 +871,7 @@ int32_t microsnander_app(void* p) {
     app->ss_attempt = 0;
     app->log_first = 0;
     app->isp_stage = IspStagePowerOff;
+    app->step1_tick = 0;
     app->dialog = NULL;
     app->uart_failures = 0;
     app->queue = furi_message_queue_alloc(8, sizeof(AppEvent));

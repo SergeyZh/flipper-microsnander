@@ -202,6 +202,8 @@ loader runs, which blocks the ISP, so it has to be enabled within a few ms of po
 
 1. **Step 1/2, `Turn board power OFF`.** The app waits until 0x49 has been silent for 300 ms
    (`0x49 still answers` while it has not). With the board already off this step passes at once.
+   If 0x49 still answers after 10 s, the screen adds `Already off? Check wiring`: with nothing
+   connected, noise on SDA can look like an answer.
 2. **Step 2/2, `Turn board power ON`.** The screen shows how long the app has waited for 0x49;
    after 10 s it adds `No answer? Check wiring`.
 3. `Starting ISP`: the app has detected the board and runs the start sequence.
