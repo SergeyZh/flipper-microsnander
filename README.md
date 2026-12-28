@@ -261,6 +261,11 @@ instead of the app, it says so.
 .venv/bin/python tools/bridge_test.py --exit          # end with EXIT: quits without asking, CLI returns
 ```
 
+In your own host scripts, open the port once and keep it open: on official 1.5.1, opening and
+closing it several times in quick succession while the app is closed (right after its exit too)
+reboots the Flipper with `furi_check failed`. Six reopenings in a row with the app running caused
+no failure, which is no guarantee.
+
 ## Protocol
 
 [PROTOCOL.md](PROTOCOL.md): framing, commands, statuses, pins and the SigmaStar start sequence.
