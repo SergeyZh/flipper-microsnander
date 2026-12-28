@@ -428,6 +428,8 @@ static bool uart_start(Bridge* b) {
     LL_I2C_Disable(b->i2c);
     b->active = BridgeEngineCount;
     furi_hal_bus_enable(FuriHalBusLPUART1);
+    /* After a sleep the firmware takes the port for enabled, and resume below would do nothing. */
+    furi_hal_serial_suspend(b->uart);
     LL_RCC_SetLPUARTClockSource(LL_RCC_LPUART1_CLKSOURCE_PCLK1);
     /* The standard HAL init enables TX on PC1. Configure SWAP before enabling the UART so
      * PC1, wired to the board's TX, is never driven. The I2C lease keeps PCLK1 at 64 MHz. */
