@@ -7,7 +7,8 @@ into a USB→I2C master for microsnander (`-P flipper`), first of all for the Si
 ## Transport
 
 The commands below are available in **I2C** mode. In **UART** mode the same CDC port carries
-raw serial bytes in both directions. The app reconnects USB when switching modes.
+raw serial bytes in both directions. The app reconnects USB when switching modes. Starting the
+SigmaStar ISP from the menu in UART mode switches the app to I2C mode, where it stays.
 
 - USB CDC ACM of the Flipper, VID:PID 0483:5740, **CDC channel 0** in the single-CDC config.
   While the app runs it takes channel 0 away from the CLI (as the GPIO → USB-UART bridge app
@@ -48,8 +49,8 @@ running) must say so plainly: "start the microsnander app on the Flipper".
 - Default after the app starts: hardware I2C3, speed code 2 (400 kHz).
 - EXIT (0x06) is an addition to version 1 made in the app repo (the version stays 1; a host that
   does not use it is not affected). It lets a script give the port back to the CLI without
-  pressing Back on the Flipper. On start and on exit the app reconnects USB, so the port
-  disappears and comes back (about a second).
+  pressing Back on the Flipper; unlike Back, it never asks for confirmation. On start and on
+  exit the app reconnects USB, so the port disappears and comes back (about a second).
 - A request cut off partway (a killed host, or a modem manager sending "AT\r", which reads as
   cmd 0x41 len 0x54) is dropped once no new bytes have come for ~100 ms, so the next request
   is parsed from its first byte.
@@ -91,31 +92,41 @@ protocol; SPEED codes mean different clocks per engine:
 
 On a board that boots normally (Aqara G3, SSC336Q) the console echoes the SCL clocks back on
 SDA once it runs, and every write fails. What works (verified on the G3 with a Raspberry Pi):
-start the bridge within a few ms of power-on, before the IPL prints. The app has a menu item
-"SigmaStar: start at power-on" that:
+start the bridge within a few ms of power-on, before the IPL prints. The app's menu item
+**Start SigmaStar ISP** does that:
 
 0. always uses the bit-bang engine at the current speed code, whatever engine is selected (the
    selected engine is back once the start is done or cancelled);
 1. polls 0x49 with the address probe (READ n = 0) every ~0.2 ms (or back to back when a probe
    takes longer: ~0.4 ms at ~50 kHz);
-2. once 0x49 has been silent ≥ 300 ms and answers again (the board was just powered on), runs at
-   once, ignoring individual failures (on the G3 the write of 0x45 fails, the rest pass):
+2. once 0x49 has been silent ≥ 300 ms (the screen then asks to turn the board on) and answers
+   again (the board was just powered on), runs at once, ignoring individual failures (on the G3 the write of 0x45 fails, the rest pass):
    - 0x59 WRITE "SERDB"
    - 0x59 WRITE 81, 83, 84, 53, 7F, 35, 71 (each a separate one-byte write)
    - 0x59 WRITE 10 00 00 0E 12 00 00; 0x59 WRITE 10 00 00 0E 12 00; 0x59 READ 1 (expect 00)
    - 0x59 WRITE 34; 0x59 WRITE 45
    - 0x49 WRITE "MSTAR"
    - check: 0x49 WRITE 10 9F 00; 0x49 WRITE 11; 0x49 READ 2 (the G3 gives 2C 24); 0x49 WRITE 12
-3. restores the selected engine. On success it sets isp_started = 1 and returns to the I2C status
-   screen. On failure it shows the debug port, bridge and flash ID results, with the individual
-   step results under **Details** (Right).
+3. restores the selected engine. The start succeeds if the flash ID read is ACKed and is not
+   FF FF or 00 00: the app sets isp_started = 1 and shows "ISP ready". Otherwise it shows
+   "ISP start failed", with a log of all the steps.
 
-A valid USB WRITE or READ, including an address probe, ends the power-on wait and restores the
-selected engine before touching the bus. The app then shows the I2C status screen. The wait
-continues through HELLO, SPEED and STATE.
+A valid USB WRITE or READ, including an address probe, takes the bus from the start screens:
 
-At app startup, the I2C screen can also show **ISP OK** after a successful flash ID read through
-an already-active bridge. STATE reports success of the on-device power-on sequence.
+- while waiting for the board, it ends the wait, restores the selected engine before touching the
+  bus, and the app shows "ISP start cancelled";
+- on "ISP ready", "ISP start failed" or the log, the app switches to the I2C status screen.
+
+HELLO, SPEED and STATE do not end the wait. The start sequence itself is not interrupted: requests
+that arrive while it runs are handled after it. Before a start from the menu (or a retry), the app
+asks for confirmation if the host's last I2C transaction is less than 2 s old (in UART mode: if
+the host has the port open).
+
+The I2C status screen shows **ISP: OK** after a successful start, or if at app launch the flash ID
+reads through an already-active bridge. It changes to **ISP: no** when a new start begins or
+fails, or when a USB READ or probe of 0x49 ends with status 1 or 3 (a failed WRITE does not
+count). STATE is separate: isp_started reports only a successful on-device start and is not
+cleared while the app runs.
 
 The bus stays usable over USB after it: microsnander's own attach then sees its MSTAR refused
 ("bridge on already"), ends the command and goes on — that is expected.

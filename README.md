@@ -17,10 +17,10 @@ What the app does:
 - runs single I2C transactions on pins 15/16 (the Flipper's internal pull-ups on) with one of
   two engines: **bit-bang** (works like Linux i2c-algo-bit, ~20/50/100 kHz) or the
   STM32 **hardware** I2C (20/100/400 kHz, with 400 kHz selected at startup);
-- shows USB and bus activity, byte and error counters, and the most recent I2C request;
-- has a menu item **SigmaStar: start at power-on** that catches the board's power-on and enables
-  the ISP before the boot loader starts (needed on boards that boot normally, such as the
-  Aqara G3).
+- shows USB and ISP state, byte and error counters, and the latest I2C transfer;
+- walks you through **Start SigmaStar ISP**: it catches the board's power-on and enables the ISP
+  before the boot loader starts (needed on boards that boot normally, such as the Aqara G3);
+- asks before an exit, a mode switch or an ISP start that would interrupt the host.
 
 ## Firmware
 
@@ -32,10 +32,10 @@ On official 1.5.1, the loader rejects the Momentum build with `ApiTooOld`.
 | Official 1.5.1 | 88.2 | `official` | `dist/official-1.5.1/microsnander.fap` |
 | Momentum `mntm-011` | 86.0 | `momentum` | `dist/momentum-mntm-011/microsnander.fap` |
 
-On official 1.5.1, testing covered the USB protocol, return to the CLI, UART boot output and TX
-on pin 16, and switching from UART to SigmaStar power-on start followed by a verified 128 KiB
-NAND read over hardware I2C at 400 kHz. The pull-up measurements below were made on Momentum
-`mntm-011`.
+On official 1.5.1, testing with the previous interface covered the USB protocol, return to the
+CLI, UART boot output and TX on pin 16, and switching from UART to the SigmaStar power-on start
+followed by a verified 128 KiB NAND read over hardware I2C at 400 kHz. The pull-up measurements
+below were made on Momentum `mntm-011`.
 
 ## Build and install
 
@@ -74,13 +74,13 @@ The SigmaStar ISP sits on the UART console pins: the board's TX is SDA, its RX i
 | RX | pin 16 (PC0) | SCL | Flipper TX |
 | GND | pin 8, 11 or 18 | GND | GND |
 
-Both modes use 3.3 V logic.
+Both modes use 3.3 V logic. The **Wiring** item in the app's menu shows this table on the Flipper.
 
 ### UART console
 
-In microsnander, press **OK** to open the menu and select **Mode** to change from **I2C** to
-**UART**. The app swaps LPUART1 TX and RX in hardware to match the wiring above. Keep the
-same three wires and any 10 kΩ I2C pull-ups connected.
+In the app, press **OK** to open the menu and choose **Switch to UART console**. The app swaps
+LPUART1 TX and RX in hardware to match the wiring above. Keep the same three wires and any 10 kΩ
+I2C pull-ups connected.
 
 Once the USB serial port reappears, open it in a terminal at **115200 baud, 8N1**, with flow
 control disabled. You can read the board's boot log and type into its console. For example,
@@ -88,10 +88,8 @@ run `picocom --baud 115200 /dev/cu.usbmodemflip_XXXX1` on macOS, using the port 
 The **TX** and **RX** counters show bytes sent and received by the Flipper's UART since the app
 started. The display backlight stays on while the app runs on USB power.
 
-Close the terminal and select **Mode** again to return to **I2C**. USB reconnects on each switch.
-**SigmaStar: start at power-on** also switches directly from UART to bit-bang I2C before probing
-the board. When it finishes or you cancel, the app returns to the selected I2C engine and speed.
-Wait for `Power the board ON now` before powering the board for ISP.
+Close the terminal and choose **Switch to I2C** to return. USB reconnects on each switch.
+**Start SigmaStar ISP** also works from UART mode: it switches the app to I2C, where it stays.
 
 ### Pull-ups
 
@@ -136,28 +134,88 @@ nothing else checks the bytes.
 The engine is chosen in the menu (**Engine**); the protocol's SPEED codes keep their meaning per
 engine, see [PROTOCOL.md](PROTOCOL.md).
 
+## Screens and menu
+
+The top line of the I2C and UART screens shows the USB state: `USB: off`, `USB: on` (connected) or
+`USB: open` (the host has the port open).
+
+**I2C screen:**
+
+- `ISP: OK` or `ISP: no`, see below;
+- engine and speed (`HW 400 kHz`, `BB 100 kHz`) and the latest transfer: `W` (write), `R` (read)
+  or `P` (address probe), the address and `OK`, `NACK` or `BUS ERR`; `No transfers` at first;
+- `WR` and `RD`: data bytes of the host's successful writes and reads;
+- `NACK` and `ERR` (bus errors) since launch; above 99 shown as `NACK>99`, `ERR>99`.
+
+**UART screen:** `115200 8N1`, then `TX` (pin 16) and `RX` (pin 15) byte counters.
+
+**Menu** (**OK**; Up/Down to move, **Back** to close):
+
+| I2C mode | UART mode |
+|---|---|
+| Start SigmaStar ISP | Switch to I2C |
+| Switch to UART console | Start SigmaStar ISP |
+| Engine: Hardware / Bit-bang | Wiring |
+| Speed | |
+| Wiring | |
+
+Left/Right changes **Engine** and **Speed**; **OK** runs the other items. With 400 kHz selected,
+the highlighted **Speed** row reads `400 kHz, ext. PU`: add [external pull-ups](#pull-ups).
+
+**Back** on the I2C or UART screen exits the app. The app asks first, on exit, mode switch and ISP
+start (including **Retry**), if the host is busy: in I2C mode, its latest transfer is less than
+2 s old; in UART mode, it has the port open. **Left** or **Back** is **Stay**, **Right** confirms.
+The host's EXIT command does not ask.
+
+Two messages (close with **OK** or **Back**):
+
+- `ISP start cancelled`: the host sent an I2C read, write or probe while the app was waiting for
+  the board, and took over the bus;
+- `UART unavailable`: the system is using LPUART; the app stays in I2C mode.
+
+### `ISP: OK`
+
+It is set when the app finds the ISP bridge already on at launch (it reads the flash ID), or when
+**Start SigmaStar ISP** succeeds. It is cleared when a new start begins (even if you then cancel
+it) or fails, and when a host read or probe of 0x49 fails (NACK or bus error). A failed write does
+not clear it. The app does not poll the board: after a power-off `ISP: OK` stays until such a read
+or probe. A start done by the host does not set it.
+
+## Start SigmaStar ISP
+
+A board that boots normally (Aqara G3, SSC336Q) echoes the I2C clock on its console once the boot
+loader runs, which blocks the ISP, so it has to be enabled within a few ms of power-on. Choose
+**Start SigmaStar ISP** in the menu:
+
+1. **Step 1/2, `Turn board power OFF`.** The app waits until 0x49 has been silent for 300 ms
+   (`0x49 still answers` while it has not). With the board already off this step passes at once.
+2. **Step 2/2, `Turn board power ON`.** The screen shows how long the app has waited for 0x49;
+   after 10 s it adds `No answer? Check wiring`.
+3. `Starting ISP`: the app has detected the board and runs the start sequence.
+4. **`ISP ready`** with the flash ID. Close it with **OK** or **Back**; the first host read, write
+   or probe closes it too.
+
+The Flipper vibrates at step 2 and signals success or failure (subject to its notification
+settings), so you can watch the board. **Left** or **Back** cancels the wait and returns to the
+menu. The app polls 0x49 every ~0.2 ms (back to back at the slower speeds) and always uses
+bit-bang at the current speed code, then restores the selected engine.
+
+**`ISP start failed`** (no valid flash ID) shows the sequence time, the results for the debug port
+(0x59) and the ISP bridge (0x49), `OK` or the number of steps passed, and the flash ID or its
+error. **Left** (or **Back**) returns to the menu, **OK** retries, **Right** opens the **ISP log**:
+all 18 transactions with their results, starting where the first unexpected failure is visible.
+Up/Down scrolls, **Left** or **Back** closes it. `NACK (usual)` on `59 W 45` is normal. A host
+read, write or probe switches either screen to the I2C screen.
+
 ## Use with microsnander
 
 The `-P flipper` programmer comes with the microsnander fork
 [SergeyZh/microsnander](https://github.com/SergeyZh/microsnander/tree/flipper), branch `flipper`
 (offered to OpenIPC/microsnander as a pull request).
 
-1. Start the **microsnander** app on the Flipper. The I2C screen shows the engine, speed and USB
-   status. **WRITE** and **READ** count payload bytes from successful USB requests. The line
-   below shows the latest write, read or address probe, its address, requested size and result.
-   **Active** appears briefly after each bus operation. **NACK** and **ERR** count errors since
-   launch and display up to `999+`. At startup the app attempts to read the flash ID through
-   the ISP bridge. If **ISP OK** appears, proceed to step 3.
-2. Board that boots normally (Aqara G3, SSC336Q): its console echoes the clock and blocks the
-   ISP once the boot loader runs, so the ISP has to be enabled within a few ms of power-on.
-   With the board powered off, press **OK** (menu) → **SigmaStar: start at power-on**. Wait for
-   `Turn board ON now` (0x49 silent for 300 ms), then power the board on. The app polls
-   0x49 every ~0.2 ms (back to back at the slower speeds) and runs the start sequence using
-   bit-bang at the current speed code. On success it restores the selected engine and returns
-   to the I2C screen with **ISP OK**. On failure it summarizes the debug port, bridge and flash
-   ID results. Press **OK** to retry or **Right** for step-by-step details. **Back** cancels the
-   wait.
-3. Once **ISP OK** appears, run microsnander on the host, for example:
+1. Start the **microsnander** app on the Flipper. If it shows `ISP: OK`, go to step 3.
+2. Run [Start SigmaStar ISP](#start-sigmastar-isp).
+3. Once `ISP ready` or `ISP: OK` appears, run microsnander on the host, for example:
 
    ```sh
    microsnander -P flipper -m sigmastar -S 400K <the usual microsnander options>
@@ -165,9 +223,8 @@ The `-P flipper` programmer comes with the microsnander fork
 
    After the on-device start microsnander's own MSTAR is refused ("bridge on already"); it goes
    on, that is expected.
-   If a host read or write arrives during the wait, it takes over the bus with the selected
-   engine and the app switches to the I2C screen.
-4. Press **Back** on the Flipper to leave the app; the CLI comes back on the USB port.
+4. Press **Back** on the Flipper to leave the app (it asks first right after a transfer); the CLI
+   comes back on the USB port.
 
 The app starts in hardware mode at 400 kHz. Use the [10 kΩ pull-ups](#pull-ups) at that speed.
 The speed can be changed in the menu (**Speed**, Left/Right) or by the host (SPEED command).
@@ -181,7 +238,7 @@ instead of the app, it says so.
 ```sh
 .venv/bin/python tools/bridge_test.py                 # autodetects /dev/cu.usbmodemflip_*
 .venv/bin/python tools/bridge_test.py --port /dev/ttyACM0 --speed 0
-.venv/bin/python tools/bridge_test.py --exit          # end with EXIT: the app quits, CLI returns
+.venv/bin/python tools/bridge_test.py --exit          # end with EXIT: quits without asking, CLI returns
 ```
 
 ## Protocol
@@ -191,3 +248,10 @@ instead of the app, it says so.
 ## License
 
 [MIT](LICENSE).
+
+The FAP includes two fonts from [u8g2](https://github.com/olikraus/u8g2):
+
+- `u8g2_font_t0_11b_mr`, derived from
+  [UW ttyp0](https://people.mpi-inf.mpg.de/~uwe/misc/uw-ttyp0/): its license,
+  [LICENSE-ttyp0.txt](LICENSE-ttyp0.txt), must accompany copies, including copies of the FAP;
+- `u8g2_font_4x6_mn`, from X11 misc-fixed: "Public domain font. Share and enjoy."
