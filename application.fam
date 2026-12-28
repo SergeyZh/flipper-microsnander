@@ -3,6 +3,7 @@ App(
     name="microsnander",
     apptype=FlipperAppType.EXTERNAL,
     entry_point="microsnander_app",
+    sources=["*.c"],  # the default "*.c*" also takes .pyc files
     stack_size=2 * 1024,
     fap_libs=["u8g2"],
     fap_category="GPIO",
