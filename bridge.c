@@ -22,7 +22,7 @@
 #define TX_TIMEOUT_MS  100
 #define XFER_TIMEOUT_US 100000
 #define RX_POLL_MS     50 /* reading the endpoint without an rx event, see bridge_worker */
-#define UART_RX_BUFFER_SIZE 1024
+#define UART_RX_BUFFER_SIZE 4096 /* 44 ms at 921600 baud */
 
 #define CMD_HELLO 0x01
 #define CMD_SPEED 0x02
@@ -76,11 +76,12 @@ typedef enum {
     EvtEngine = (1 << 7),
     EvtMode = (1 << 8),
     EvtUartRx = (1 << 9),
+    EvtUartBaud = (1 << 10),
 } BridgeEvt;
 
 #define EVT_ALL                                                                          \
     (EvtStop | EvtCdcRx | EvtCdcTxDone | EvtUsbState | EvtSpeed | EvtSsArm | EvtSsCancel | \
-     EvtEngine | EvtMode | EvtUartRx)
+     EvtEngine | EvtMode | EvtUartRx | EvtUartBaud)
 
 struct Bridge {
     FuriThread* thread;
@@ -102,6 +103,10 @@ struct Bridge {
     FuriHalSerialHandle* uart;
     FuriStreamBuffer* uart_rx;
     volatile uint64_t uart_rx_bytes; /* updated in the UART RX interrupt */
+    volatile uint32_t uart_baud; /* in force */
+    volatile uint32_t uart_baud_req; /* menu setting */
+    volatile uint32_t host_baud; /* the host's last rate within the limits */
+    volatile uint32_t usb_rx_baud; /* UART rate for the unread USB packet, 0: no packet */
 
     uint8_t rx[2 + 255];
     size_t rx_len;
@@ -353,8 +358,16 @@ static void cdc_tx_done(void* context) {
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtCdcTxDone);
 }
 
+/** The rate the UART should have now. */
+static uint32_t uart_target_baud(const Bridge* b) {
+    uint32_t setting = b->uart_baud_req;
+    return setting == BRIDGE_UART_BAUD_AUTO ? b->host_baud : setting;
+}
+
 static void cdc_rx(void* context) {
     Bridge* b = context;
+    /* The endpoint takes no other packet until this one is read. */
+    b->usb_rx_baud = uart_target_baud(b);
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtCdcRx);
 }
 
@@ -371,8 +384,11 @@ static void cdc_ctrl_line(void* context, CdcCtrlLine lines) {
 }
 
 static void cdc_config(void* context, struct usb_cdc_line_coding* config) {
-    UNUSED(context);
-    UNUSED(config);
+    Bridge* b = context;
+    uint32_t baud = config->dwDTERate;
+    if(baud < BRIDGE_UART_BAUD_MIN || baud > BRIDGE_UART_BAUD_MAX) return;
+    b->host_baud = baud;
+    furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartBaud);
 }
 
 static const CdcCallbacks cdc_callbacks = {
@@ -419,6 +435,13 @@ static void uart_rx_callback(
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
 }
 
+/** Changes the rate of the running UART, after the bytes already written to it are sent. */
+static void uart_set_baud(Bridge* b, uint32_t baud) {
+    if(baud == b->uart_baud) return;
+    furi_hal_serial_set_br(b->uart, baud);
+    b->uart_baud = baud;
+}
+
 static bool uart_start(Bridge* b) {
     /* Keep the serial lease until app exit. The firmware may turn the pins back into an
      * expansion port or a logging UART on release. */
@@ -437,7 +460,8 @@ static bool uart_start(Bridge* b) {
     LL_LPUART_ConfigCharacter(
         LPUART1, LL_LPUART_DATAWIDTH_8B, LL_LPUART_PARITY_NONE, LL_LPUART_STOPBITS_1);
     LL_LPUART_SetTransferDirection(LPUART1, LL_LPUART_DIRECTION_TX_RX);
-    LL_LPUART_SetBaudRate(LPUART1, 64000000UL, LL_LPUART_PRESCALER_DIV1, BRIDGE_UART_BAUD);
+    b->uart_baud = BRIDGE_UART_BAUD_DEFAULT;
+    LL_LPUART_SetBaudRate(LPUART1, 64000000UL, LL_LPUART_PRESCALER_DIV1, b->uart_baud);
     LL_LPUART_EnableFIFO(LPUART1);
     furi_hal_gpio_init_ex(
         BB_SDA, GpioModeAltFunctionPushPull, GpioPullUp, GpioSpeedLow, GpioAltFn8LPUART1);
@@ -446,6 +470,7 @@ static bool uart_start(Bridge* b) {
     furi_stream_buffer_reset(b->uart_rx);
     furi_hal_serial_dma_rx_start(b->uart, uart_rx_callback, b, false);
     furi_hal_serial_resume(b->uart);
+    uart_set_baud(b, uart_target_baud(b)); /* works only with the UART on */
     return true;
 }
 
@@ -479,10 +504,19 @@ static void set_console(Bridge* b, bool console) {
 }
 
 static void uart_bridge(Bridge* b, bool read_usb) {
-    uint8_t data[CDC_DATA_SZ];
+    /* At full speed as much comes in while one USB packet goes out, and more if other threads run
+     * in between. The host gets up to four packets per pass, so that uart_rx does not overflow. */
+    uint8_t data[4 * CDC_DATA_SZ];
     if(read_usb) {
-        int32_t len = furi_hal_cdc_receive(I2CB_CDC_CH, data, sizeof(data));
+        FURI_CRITICAL_ENTER();
+        int32_t len = furi_hal_cdc_receive(I2CB_CDC_CH, data, CDC_DATA_SZ);
+        /* 0: the packet has just come, its interrupt is still pending */
+        uint32_t baud = b->usb_rx_baud ? b->usb_rx_baud : uart_target_baud(b);
+        b->usb_rx_baud = 0;
+        FURI_CRITICAL_EXIT();
         if(len > 0) {
+            /* The rate may have been changed after this packet was received. */
+            uart_set_baud(b, baud);
             furi_hal_serial_tx(b->uart, data, len);
             furi_mutex_acquire(b->mutex, FuriWaitForever);
             b->st.uart_tx_bytes += len;
@@ -491,9 +525,15 @@ static void uart_bridge(Bridge* b, bool read_usb) {
             furi_thread_flags_set(furi_thread_get_id(b->thread), EvtCdcRx);
         }
     }
+    if(!b->usb_rx_baud) uart_set_baud(b, uart_target_baud(b));
 
+    /* The host must get the data faster than it comes, also while the screen is being drawn. Not for
+     * furi_hal_serial_tx() above: it waits in a loop and would stop the threads below. */
+    FuriThreadPriority priority = furi_thread_get_current_priority();
+    furi_thread_set_current_priority(FuriThreadPriorityHigh);
     size_t len = furi_stream_buffer_receive(b->uart_rx, data, sizeof(data), 0);
     if(len && b->usb_connected) usb_send(b, data, len);
+    furi_thread_set_current_priority(priority);
     if(!furi_stream_buffer_is_empty(b->uart_rx)) {
         furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
     }
@@ -818,6 +858,7 @@ static int32_t bridge_worker(void* context) {
         cli_vcp_enable(cli_vcp);
     }
     furi_hal_cdc_set_callbacks(I2CB_CDC_CH, (CdcCallbacks*)&cdc_callbacks, b);
+    cdc_config(b, furi_hal_cdc_get_port_settings(I2CB_CDC_CH)); /* set before the app started */
     /* With the CLI already on usb_cdc_single the set_config above changes nothing, and a packet
      * the CLI left unread in the OUT endpoint would block the channel (no more rx events).
      * Reconnecting resets the endpoints; the host sees the port re-appear. */
@@ -917,6 +958,8 @@ Bridge* bridge_start(BridgeExitCallback exit_cb, void* context) {
     b->i2c = furi_hal_i2c_handle_external.bus->i2c;
     b->st.speed = BRIDGE_SPEED_DEFAULT;
     b->st.engine = BRIDGE_ENGINE_DEFAULT;
+    b->uart_baud_req = BRIDGE_UART_BAUD_AUTO;
+    b->host_baud = BRIDGE_UART_BAUD_DEFAULT;
     b->thread = furi_thread_alloc_ex("I2cBridgeWorker", 2048, bridge_worker, b);
     furi_thread_start(b->thread);
     return b;
@@ -939,6 +982,8 @@ void bridge_get_state(Bridge* b, BridgeState* state) {
     FURI_CRITICAL_ENTER();
     state->uart_rx_bytes = b->uart_rx_bytes;
     FURI_CRITICAL_EXIT();
+    state->uart_baud_setting = b->uart_baud_req;
+    state->uart_baud = b->uart_baud;
     state->usb_connected = b->usb_connected;
     state->usb_port_open = b->usb_port_open;
     state->ss_starting = b->ss_starting;
@@ -959,6 +1004,14 @@ void bridge_set_engine(Bridge* b, BridgeEngine engine) {
 void bridge_set_console(Bridge* b, bool console) {
     b->console_req = console;
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtMode);
+}
+
+void bridge_set_uart_baud(Bridge* b, uint32_t baud) {
+    furi_check(
+        baud == BRIDGE_UART_BAUD_AUTO ||
+        (baud >= BRIDGE_UART_BAUD_MIN && baud <= BRIDGE_UART_BAUD_MAX));
+    b->uart_baud_req = baud;
+    furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartBaud);
 }
 
 uint32_t bridge_ss_arm(Bridge* b) {

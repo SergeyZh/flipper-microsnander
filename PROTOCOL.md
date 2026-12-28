@@ -7,14 +7,16 @@ into a USB→I2C master for microsnander (`-P flipper`), first of all for the Si
 ## Transport
 
 The commands below are available in **I2C** mode. In **UART** mode the same CDC port carries
-raw serial bytes in both directions. The app reconnects USB when switching modes. Starting the
-SigmaStar ISP from the menu in UART mode switches the app to I2C mode, where it stays.
+raw serial bytes in both directions, always 8N1; there the port's line coding sets the UART rate
+(9600 to 921600), unless a rate is chosen in the app's menu. The app reconnects USB when switching
+modes. Starting the SigmaStar ISP from the menu in UART mode switches the app to I2C mode, where it
+stays.
 
 - USB CDC ACM of the Flipper, VID:PID 0483:5740, **CDC channel 0** in the single-CDC config.
   While the app runs it takes channel 0 away from the CLI (as the GPIO → USB-UART bridge app
   does for channel 0) and gives it back on exit. Host side: the data interface's two bulk
-  endpoints; the line coding / baud rate do not matter. The host may set DTR; the app must not
-  depend on it.
+  endpoints; in I2C mode the line coding / baud rate do not matter. The host may set DTR; the app
+  must not depend on it.
 - Strict request/response: the host sends one request, waits for its response (timeout 1 s),
   only then sends the next. Bytes are raw binary, no framing beyond the headers below.
 

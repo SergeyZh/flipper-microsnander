@@ -13,7 +13,7 @@ What the app does:
 
 - takes the Flipper's USB serial port (CDC channel 0) from the CLI while it runs and gives it
   back on exit;
-- uses that port as a bidirectional UART console at 115200 baud on the same board wiring;
+- uses that port as a bidirectional UART console on the same board wiring, at 9600 to 921600 baud;
 - runs single I2C transactions on pins 15/16 (the Flipper's internal pull-ups on) with one of
   two engines: **bit-bang** (works like Linux i2c-algo-bit, ~20/50/100 kHz) or the
   STM32 **hardware** I2C (20/100/400 kHz, with 400 kHz selected at startup);
@@ -34,9 +34,9 @@ On official 1.5.1, the loader rejects the Momentum build with `ApiTooOld`.
 
 Checked on official 1.5.1 with a SigmaStar board on 28 December 2026, partly on test builds of the
 same code: screens, menus and dialogs; a 128 KiB NAND read at 400 kHz with 10 kΩ pull-ups,
-compared with a reference; the ISP start from I2C and from UART; the UART boot log; and
+compared with a reference; the ISP start from I2C and from UART; the UART boot log (at 115200); and
 **Vibro & sound** (the failure signal was not observed on the device). UART TX to the board was
-not rechecked. The Momentum build was only compiled, not run. The pull-up measurements below were
+not rechecked, and other [baud rates](#baud-rate) were checked only inside the Flipper. The Momentum build was only compiled, not run. The pull-up measurements below were
 made on Momentum `mntm-011` with an earlier version of the app.
 
 ## Build and install
@@ -84,14 +84,42 @@ In the app, press **OK** to open the menu and choose **Switch to UART console**.
 LPUART1 TX and RX in hardware to match the wiring above. Keep the same three wires and any 10 kΩ
 I2C pull-ups connected.
 
-Once the USB serial port reappears, open it in a terminal at **115200 baud, 8N1**, with flow
-control disabled. You can read the board's boot log and type into its console. For example,
-run `picocom --baud 115200 /dev/cu.usbmodemflip_XXXX1` on macOS, using the port for your Flipper.
+Once the USB serial port reappears, open it in a terminal at the board's rate, usually
+**115200 baud**, with flow control disabled. You can read the board's boot log and type into its
+console. For example, run `picocom --baud 115200 /dev/cu.usbmodemflip_XXXX1` on macOS, using the
+port for your Flipper.
 The **TX** and **RX** counters show bytes sent and received by the Flipper's UART since the app
 started. The display backlight stays on while the app runs on USB power.
 
 Close the terminal and choose **Switch to I2C** to return. USB reconnects on each switch.
 **Start SigmaStar ISP** also works from UART mode: it switches the app to I2C, where it stays.
+
+#### Baud rate
+
+The menu item **Baud rate** (Left/Right) sets the UART rate; it takes effect at once:
+
+- **Auto** (the default): the rate of the serial port on the computer, also when it changes while
+  the port is open. Any rate from 9600 to 921600 works, not only the usual ones; outside this range
+  the previous rate stays. Until the computer sets a rate it is 115200.
+- **9600, 19200, 38400, 57600, 115200, 230400, 460800 or 921600**: this rate, whatever the
+  computer sets.
+
+The UART screen shows the rate in use. The format is always 8N1, whatever the port settings on the
+computer. The choice is not kept between launches.
+
+Data that the Flipper has received from the computer before a change still goes out at the old rate.
+Data still queued on the computer may go out at the new one, so in a script pause before changing it.
+
+Measured inside the Flipper (UART output looped back, not through a board) on official 1.5.1 with
+macOS, continuous flows of 3 s at 230400, 460800 and 921600 and of 60 s at 921600: no byte lost in
+either direction, with both directions busy too. Limits:
+
+- From the computer to the board, the Flipper slows the computer down instead of losing data. At
+  921600 it sent at about 75% of the line rate, and at about half while its menu was in use.
+- The board cannot be slowed down. If the computer stops taking data, the app's buffer lasts for
+  44 ms at 921600 (0.35 s at 115200); later bytes are lost, and the screen does not show it: `RX`
+  counts them. macOS took everything even from a port that the program did not read for 8 s. With
+  the port closed, received bytes are dropped.
 
 ### Pull-ups
 
@@ -149,7 +177,8 @@ The top line of the I2C and UART screens shows the USB state: `USB: off`, `USB: 
 - `WR` and `RD`: data bytes of the host's successful writes and reads;
 - `NACK` and `ERR` (bus errors) since launch; above 99 shown as `NACK>99`, `ERR>99`.
 
-**UART screen:** `115200 8N1`, then `TX` (pin 16) and `RX` (pin 15) byte counters.
+**UART screen:** the [baud rate](#baud-rate) in use (`Auto 115200 8N1`, or `921600 8N1` if chosen in
+the menu), then `TX` (pin 16) and `RX` (pin 15) byte counters.
 
 **Menu** (**OK**; Up/Down to move, **Back** to close):
 
@@ -157,13 +186,13 @@ The top line of the I2C and UART screens shows the USB state: `USB: off`, `USB: 
 |---|---|
 | Start SigmaStar ISP | Switch to I2C |
 | Switch to UART console | Start SigmaStar ISP |
-| Engine: Hardware / Bit-bang | Vibro & sound: On / Off |
-| Speed | Wiring |
-| Vibro & sound: On / Off | |
+| Engine: Hardware / Bit-bang | Baud rate |
+| Speed | Vibro & sound: On / Off |
+| Vibro & sound: On / Off | Wiring |
 | Wiring | |
 
-Left/Right changes **Engine**, **Speed** and [**Vibro & sound**](#vibro--sound); **OK** runs the
-other items. With 400 kHz selected, the highlighted **Speed** row reads `400 kHz, ext. PU`: add
+Left/Right changes **Engine**, **Speed**, [**Baud rate**](#baud-rate) and
+[**Vibro & sound**](#vibro--sound); **OK** runs the other items. With 400 kHz selected, the highlighted **Speed** row reads `400 kHz, ext. PU`: add
 [external pull-ups](#pull-ups).
 
 **Back** on the I2C or UART screen exits the app. The app asks first, on exit, mode switch and ISP

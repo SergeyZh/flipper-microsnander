@@ -15,7 +15,12 @@ typedef enum {
  * 400 kHz (see bridge_speed_khz). */
 #define BRIDGE_SPEED_COUNT   3
 #define BRIDGE_SPEED_DEFAULT 2
-#define BRIDGE_UART_BAUD     115200UL
+
+/* UART console rate: set by the host (CDC line coding) or in the menu */
+#define BRIDGE_UART_BAUD_AUTO    0 /* menu setting: the host's rate */
+#define BRIDGE_UART_BAUD_DEFAULT 115200UL /* "Auto" until the host sets a rate */
+#define BRIDGE_UART_BAUD_MIN     9600UL
+#define BRIDGE_UART_BAUD_MAX     921600UL
 
 /* Statuses of protocol responses and of single I2C transactions */
 #define BRIDGE_ST_OK          0
@@ -69,6 +74,8 @@ typedef struct {
     /* Bridge */
     bool console;
     uint32_t uart_failures; /* attempts to enter the console while LPUART was in use */
+    uint32_t uart_baud_setting; /* selected in the menu, BRIDGE_UART_BAUD_AUTO or a rate */
+    uint32_t uart_baud; /* in force */
     uint64_t uart_tx_bytes;
     uint64_t uart_rx_bytes;
     BridgeEngine engine; /* selected in the menu; the SigmaStar start always uses bit-bang */
@@ -112,6 +119,9 @@ void bridge_set_engine(Bridge* bridge, BridgeEngine engine);
 
 /** Switches between USB-to-UART console and the I2C protocol. */
 void bridge_set_console(Bridge* bridge, bool console);
+
+/** Sets the UART console rate; BRIDGE_UART_BAUD_AUTO: the host sets it. */
+void bridge_set_uart_baud(Bridge* bridge, uint32_t baud);
 
 /** Starts waiting for the SigmaStar board's power-on and returns the request's attempt ID. */
 uint32_t bridge_ss_arm(Bridge* bridge);

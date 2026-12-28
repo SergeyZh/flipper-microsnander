@@ -27,13 +27,18 @@ typedef enum {
     MenuMode,
     MenuEngine,
     MenuSpeed,
+    MenuBaud,
     MenuSignals,
     MenuWiring,
 } MenuItem;
 
 static const MenuItem i2c_menu[] =
     {MenuSigmaStar, MenuMode, MenuEngine, MenuSpeed, MenuSignals, MenuWiring};
-static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuSignals, MenuWiring};
+static const MenuItem uart_menu[] = {MenuMode, MenuSigmaStar, MenuBaud, MenuSignals, MenuWiring};
+
+/* Values of "Baud rate" */
+static const uint32_t uart_bauds[] = {
+    BRIDGE_UART_BAUD_AUTO, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
 
 /* "Vibro & sound" is the only setting kept between launches */
 #define SETTINGS_PATH    APP_DATA_PATH("settings")
@@ -316,7 +321,8 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
 
     if(st->console) {
         char line[24];
-        snprintf(line, sizeof(line), "%lu 8N1", BRIDGE_UART_BAUD);
+        const char* mode = st->uart_baud_setting == BRIDGE_UART_BAUD_AUTO ? "Auto " : "";
+        snprintf(line, sizeof(line), "%s%lu 8N1", mode, st->uart_baud);
         draw_status_subtitle(canvas, line, "Bytes");
         draw_byte_counter(canvas, 36, "TX", "Pin 16", st->uart_tx_bytes);
         draw_byte_counter(canvas, 49, "RX", "Pin 15", st->uart_rx_bytes);
@@ -380,6 +386,15 @@ static void draw_menu(Canvas* canvas, const App* app, const BridgeState* st) {
             value = speed;
             break;
         }
+        case MenuBaud:
+            label = "Baud rate";
+            if(st->uart_baud_setting == BRIDGE_UART_BAUD_AUTO) {
+                value = "Auto";
+            } else {
+                snprintf(speed, sizeof(speed), "%lu", st->uart_baud_setting);
+                value = speed;
+            }
+            break;
         case MenuSignals:
             label = "Vibro & sound";
             value = app->signals_on ? "On" : "Off";
@@ -784,6 +799,11 @@ static bool handle_input(App* app, const InputEvent* input) {
         } else if(app->menu_item == MenuSpeed && change) {
             uint8_t step = key == InputKeyRight ? 1 : BRIDGE_SPEED_COUNT - 1;
             bridge_set_speed(app->bridge, (st.speed + step) % BRIDGE_SPEED_COUNT);
+        } else if(app->menu_item == MenuBaud && change) {
+            size_t i = 0;
+            while(uart_bauds[i] != st.uart_baud_setting) i++;
+            i += key == InputKeyRight ? 1 : COUNT_OF(uart_bauds) - 1;
+            bridge_set_uart_baud(app->bridge, uart_bauds[i % COUNT_OF(uart_bauds)]);
         } else if(app->menu_item == MenuSignals && change) {
             app->signals_on = !app->signals_on;
         } else if(app->menu_item == MenuSigmaStar && run) {
