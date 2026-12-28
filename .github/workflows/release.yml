@@ -1,0 +1,69 @@
+# A v* tag builds both FAPs and creates a draft release. A manual run only builds them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the list of changes needs the history and tags
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Read the version
+        run: |
+          version=$(sed -n 's/.*fap_version="\([0-9.]*\)".*/\1/p' application.fam)
+          test -n "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match fap_version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          pip install ufbt==0.2.6
+          sh tools/build_fap.sh official
+          sh tools/build_fap.sh momentum
+          mkdir release
+          for build in official-1.5.1 momentum-mntm-011; do
+            cp "dist/$build/microsnander.fap" "release/microsnander-$VERSION-$build.fap"
+          done
+          cp LICENSE-ttyp0.txt release/
+          cd release
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: microsnander-${{ env.VERSION }}
+          path: release/
+          if-no-files-found: error
+      - name: Create the draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          {
+            echo "Download the FAP for your firmware and copy it to \`apps/GPIO/\` on the SD card:"
+            echo
+            echo "- official 1.5.1: \`microsnander-$VERSION-official-1.5.1.fap\`"
+            echo "- Momentum mntm-011: \`microsnander-$VERSION-momentum-mntm-011.fap\`"
+            echo
+            echo "What was checked on each firmware: see [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#firmware)."
+            echo
+            echo "## Changes"
+            echo
+            git log --reverse --format='- %s' "${previous:+$previous..}$GITHUB_REF_NAME"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "microsnander $VERSION" --notes-file notes.md release/*
