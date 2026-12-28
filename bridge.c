@@ -93,6 +93,7 @@ struct Bridge {
     volatile BridgeEngine engine_req;
     volatile bool console_req;
     volatile uint32_t ss_attempt_req;
+    volatile uint32_t ss_cancel_req; /* attempt to cancel */
     volatile bool ss_starting;
     BridgeEngine active; /* engine the pins are set up for; BridgeEngineCount: no I2C engine */
     BridgeExitCallback exit_cb;
@@ -539,7 +540,7 @@ static void set_engine(Bridge* b, BridgeEngine engine) {
 }
 
 static void ss_handoff_to_usb(Bridge* b) {
-    if(b->st.ss_phase != SsPhaseWaiting && b->st.ss_phase != SsPhaseFailed) return;
+    if(b->st.ss_phase == SsPhaseIdle || b->st.ss_phase == SsPhaseTakenOver) return;
 
     /* USB traffic takes over the bus from the temporary power-on engine. */
     engine_activate(b, b->st.engine);
@@ -775,7 +776,6 @@ static void ss_arm(Bridge* b, uint32_t attempt) {
     b->st.isp_ready = false;
     b->st.ss_answering = false;
     b->st.ss_silent_ms = 0;
-    b->st.ss_polls_per_s = 0;
     furi_mutex_release(b->mutex);
 }
 
@@ -799,9 +799,6 @@ static void ss_poll(Bridge* b) {
     furi_mutex_acquire(b->mutex, FuriWaitForever);
     b->st.ss_answering = ack;
     b->st.ss_silent_ms = now - b->ss_last_ack;
-    if(now - b->ss_arm_tick >= 1000) {
-        b->st.ss_polls_per_s = (uint64_t)b->ss_polls * 1000 / (now - b->ss_arm_tick);
-    }
     furi_mutex_release(b->mutex);
 }
 
@@ -854,7 +851,8 @@ static int32_t bridge_worker(void* context) {
         }
         if(events & EvtSsCancel) {
             furi_mutex_acquire(b->mutex, FuriWaitForever);
-            if(b->st.ss_phase == SsPhaseWaiting) {
+            /* A cancel sent during the start sequence must not end the next attempt. */
+            if(b->st.ss_phase == SsPhaseWaiting && b->st.ss_attempt == b->ss_cancel_req) {
                 b->st.ss_phase = SsPhaseIdle;
                 engine_activate(b, b->st.engine);
                 FURI_LOG_I(
@@ -970,5 +968,6 @@ uint32_t bridge_ss_arm(Bridge* b) {
 }
 
 void bridge_ss_cancel(Bridge* b) {
+    b->ss_cancel_req = b->ss_attempt_req;
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtSsCancel);
 }

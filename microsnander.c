@@ -94,6 +94,17 @@ static const Dialog uart_unavailable = {
     .text = {"LPUART is in use by the", "system. Still in I2C mode."},
 };
 
+/* Progress of the latest SigmaStar start */
+typedef enum {
+    IspStagePowerOff, /* step 1: 0x49 answers or has just stopped */
+    IspStagePowerOn, /* step 2: waiting for 0x49, then the start sequence */
+    IspStageReady,
+    IspStageFailed,
+    IspStageTakenOver,
+} IspStage;
+
+#define ISP_WIRING_HINT_MS 10000 /* on step 2 */
+
 typedef enum {
     AppEventInput,
     AppEventExit,
@@ -115,11 +126,25 @@ typedef struct {
      * loop updates this copy: drawing and input handling see the same list. */
     volatile bool menu_console;
     volatile uint32_t ss_attempt;
+    IspStage isp_stage; /* already signalled */
     const Dialog* volatile dialog; /* set before switching to ScreenDialog */
     Screen dialog_origin; /* where "Stay" returns to */
-    bool dialog_pressed; /* a key went down in the dialog, not before it appeared */
+    bool dialog_pressed; /* a key went down in the dialog or "ISP ready", not before */
     uint32_t uart_failures; /* already reported */
 } App;
+
+static IspStage isp_stage(const BridgeState* st, uint32_t attempt) {
+    if(st->ss_attempt != attempt) return IspStagePowerOff; /* the worker has not started it yet */
+    switch(st->ss_phase) {
+    case SsPhaseWaiting:
+        return st->ss_starting || st->ss_silent_ms >= SS_SILENCE_MS ? IspStagePowerOn :
+                                                                      IspStagePowerOff;
+    case SsPhaseTakenOver:
+        return IspStageTakenOver;
+    default: /* also SsPhaseIdle: a host request came right after the result */
+        return st->isp_ready ? IspStageReady : IspStageFailed;
+    }
+}
 
 static const char* st_name(uint8_t status) {
     switch(status) {
@@ -363,6 +388,7 @@ static void draw_isp_result_row(Canvas* canvas, int32_t y, const char* label, co
 
 static void draw_isp_failure(Canvas* canvas, const BridgeState* st) {
     char line[48];
+    draw_link_header(canvas, st, "SigmaStar ISP");
     snprintf(line, sizeof(line), "%lu ms", st->ss_duration_ms);
     draw_status_subtitle(canvas, "Start failed", line);
 
@@ -389,62 +415,65 @@ static void draw_isp_failure(Canvas* canvas, const BridgeState* st) {
     elements_button_right(canvas, "Details");
 }
 
-static void draw_sigmastar(Canvas* canvas, const BridgeState* st, bool preparing) {
-    char line[32];
-    draw_link_header(canvas, st, "SigmaStar ISP");
-
-    if(preparing) {
-        draw_status_subtitle(canvas, "Power-on", "Setup");
-        canvas_set_font(canvas, FontPrimary);
-        canvas_draw_str(canvas, 2, 36, "Preparing I2C");
-        canvas_set_font(canvas, FontSecondary);
-        canvas_draw_str(canvas, 2, 48, "Keep the board off");
-        canvas_draw_str(canvas, 2, 63, "Back: cancel");
-        return;
-    }
-    if(st->ss_phase == SsPhaseFailed) {
-        draw_isp_failure(canvas, st);
-        return;
-    }
-
-    snprintf(
-        line, sizeof(line), "Bit-bang ~%lu kHz", bridge_speed_khz(BridgeEngineBitbang, st->speed));
-    draw_status_subtitle(canvas, line, "0x49");
+static void draw_isp_title(Canvas* canvas, const char* step, const char* title) {
     canvas_set_font(canvas, FontPrimary);
-    if(st->ss_starting) {
-        canvas_draw_str(canvas, 2, 36, "Starting ISP");
-        canvas_set_font(canvas, FontSecondary);
-        canvas_draw_str(canvas, 2, 48, "Board detected");
-        return;
-    }
-
-    bool ready = !st->ss_answering && st->ss_silent_ms >= SS_SILENCE_MS;
-    canvas_draw_str(
-        canvas,
-        2,
-        36,
-        ready ? "Turn board ON now" : st->ss_answering ? "Turn board OFF" : "Keep board OFF");
+    canvas_draw_str(canvas, 2, 9, "SigmaStar ISP");
+    canvas_draw_str_aligned(canvas, 64, 28, AlignCenter, AlignBottom, title);
     canvas_set_font(canvas, FontSecondary);
-    if(st->ss_answering) {
-        canvas_draw_str(canvas, 2, 48, "Responding");
-    } else if(st->ss_silent_ms >= 60000) {
-        canvas_draw_str(canvas, 2, 48, "Silent 1 min+");
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, step);
+    canvas_draw_line(canvas, 2, 12, 125, 12);
+}
+
+static void format_wait_time(char* text, size_t size, uint32_t ms) {
+    uint32_t s = ms / 1000;
+    if(s < 10) {
+        snprintf(text, size, "%lu.%lu s", s, ms % 1000 / 100);
+    } else if(s < 60) {
+        snprintf(text, size, "%lu s", s);
+    } else if(s < 3600) {
+        snprintf(text, size, "%lu:%02lu", s / 60, s % 60);
     } else {
-        snprintf(
-            line,
-            sizeof(line),
-            "Silent %lu.%lu s",
-            st->ss_silent_ms / 1000,
-            st->ss_silent_ms % 1000 / 100);
-        canvas_draw_str(canvas, 2, 48, line);
+        snprintf(text, size, "%lu:%02lu:%02lu", s / 3600, s / 60 % 60, s % 60);
     }
-    if(st->ss_polls_per_s) {
-        char rate[sizeof("4 294 967 295")];
-        const char* digits = format_grouped_number(rate + sizeof(rate) - 1, st->ss_polls_per_s);
-        snprintf(line, sizeof(line), "%s polls/s", digits);
-        canvas_draw_str_aligned(canvas, 128, 48, AlignRight, AlignBottom, line);
+}
+
+static void draw_isp_step(Canvas* canvas, const BridgeState* st, IspStage stage) {
+    if(stage == IspStagePowerOff) {
+        draw_isp_title(canvas, "Step 1/2", "Turn board power OFF");
+        canvas_draw_str_aligned(
+            canvas,
+            64,
+            41,
+            AlignCenter,
+            AlignBottom,
+            st->ss_answering ? "0x49 still answers" : "Checking 0x49");
+    } else if(st->ss_starting) {
+        /* The sequence cannot be cancelled: no button. */
+        draw_isp_title(canvas, "Step 2/2", "Starting ISP");
+        canvas_draw_str_aligned(canvas, 64, 41, AlignCenter, AlignBottom, "Board detected");
+        return;
+    } else {
+        char wait[sizeof("1193:02:47")];
+        uint32_t ms = st->ss_silent_ms - SS_SILENCE_MS;
+        format_wait_time(wait, sizeof(wait), ms);
+        draw_isp_title(canvas, "Step 2/2", "Turn board power ON");
+        canvas_draw_str(canvas, 2, 41, "Waiting for 0x49");
+        canvas_draw_str_aligned(canvas, 126, 41, AlignRight, AlignBottom, wait);
+        if(ms >= ISP_WIRING_HINT_MS) {
+            canvas_draw_str_aligned(
+                canvas, 64, 50, AlignCenter, AlignBottom, "No answer? Check wiring");
+        }
     }
-    canvas_draw_str(canvas, 2, 63, "Back: cancel");
+    elements_button_left(canvas, "Cancel");
+}
+
+static void draw_isp_ready(Canvas* canvas, const BridgeState* st) {
+    char line[24];
+    draw_isp_title(canvas, "Done", "ISP ready");
+    snprintf(line, sizeof(line), "Flash ID %02X %02X", st->ss_id[0], st->ss_id[1]);
+    canvas_draw_str_aligned(canvas, 64, 41, AlignCenter, AlignBottom, line);
+    canvas_draw_str_aligned(canvas, 64, 50, AlignCenter, AlignBottom, "Run microsnander on host");
+    elements_button_center(canvas, "OK");
 }
 
 static void draw_isp_details(Canvas* canvas, const BridgeState* st) {
@@ -526,19 +555,23 @@ static void draw_callback(Canvas* canvas, void* context) {
         draw_wiring(canvas);
         break;
     case ScreenSigmaStar:
-    case ScreenSigmaStarDetails:
-        if(st.ss_attempt != app->ss_attempt) {
-            draw_sigmastar(canvas, &st, true);
-        } else if(st.ss_phase == SsPhaseTakenOver) {
+    case ScreenSigmaStarDetails: {
+        IspStage stage = isp_stage(&st, app->ss_attempt);
+        if(stage <= IspStagePowerOn) {
+            draw_isp_step(canvas, &st, stage);
+        } else if(stage == IspStageTakenOver) {
             draw_dialog(canvas, &isp_cancelled);
-        } else if(st.ss_phase == SsPhaseReady || st.ss_phase == SsPhaseIdle) {
+        } else if(st.ss_phase == SsPhaseIdle) {
             draw_status(canvas, &st);
+        } else if(stage == IspStageReady) {
+            draw_isp_ready(canvas, &st);
         } else if(app->screen == ScreenSigmaStarDetails) {
             draw_isp_details(canvas, &st);
         } else {
-            draw_sigmastar(canvas, &st, false);
+            draw_isp_failure(canvas, &st);
         }
         break;
+    }
     case ScreenDialog:
         draw_dialog(canvas, app->dialog);
         break;
@@ -576,6 +609,7 @@ static bool run_action(App* app, Action action) {
         break;
     case ActionStartIsp:
         app->ss_attempt = bridge_ss_arm(app->bridge);
+        app->isp_stage = IspStagePowerOff;
         app->screen = ScreenSigmaStar;
         break;
     }
@@ -643,10 +677,16 @@ static bool handle_input(App* app, const InputEvent* input) {
         if(key == InputKeyBack) app->screen = ScreenMenu;
         break;
 
-    case ScreenSigmaStar:
-        if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseTakenOver) {
-            break; /* the main loop shows the message first */
-        } else if(key == InputKeyBack) {
+    case ScreenSigmaStar: {
+        IspStage stage = isp_stage(&st, app->ss_attempt);
+        if(stage > IspStagePowerOn && stage != app->isp_stage) {
+            break; /* the main loop shows the result first */
+        } else if(stage == IspStageReady) {
+            if(input->type == InputTypeShort && app->dialog_pressed &&
+               (key == InputKeyOk || key == InputKeyBack)) {
+                app->screen = ScreenStatus;
+            }
+        } else if(key == InputKeyBack || (key == InputKeyLeft && stage <= IspStagePowerOn)) {
             bridge_ss_cancel(app->bridge);
             app->screen = ScreenMenu;
         } else if(st.ss_attempt == app->ss_attempt && st.ss_phase == SsPhaseFailed) {
@@ -654,6 +694,7 @@ static bool handle_input(App* app, const InputEvent* input) {
             if(key == InputKeyRight) app->screen = ScreenSigmaStarDetails;
         }
         break;
+    }
 
     case ScreenSigmaStarDetails:
         if(key == InputKeyBack) app->screen = ScreenSigmaStar;
@@ -673,6 +714,22 @@ static bool handle_input(App* app, const InputEvent* input) {
     return true;
 }
 
+/** Signals step 2 and the result: the user looks at the board, not at the screen. Only queues the
+ * messages; the notification service plays them and applies the user's settings. */
+static void signal_isp_stage(App* app, IspStage stage, NotificationApp* notification) {
+    if(stage == app->isp_stage) return;
+    bool waited = app->isp_stage <= IspStagePowerOn; /* the attempt had no result yet */
+    app->isp_stage = stage;
+    app->dialog_pressed = false;
+    if(stage == IspStagePowerOn) {
+        notification_message(notification, &sequence_single_vibro);
+    } else if(stage == IspStageReady && waited) {
+        notification_message(notification, &sequence_success);
+    } else if(stage == IspStageFailed && waited) {
+        notification_message(notification, &sequence_error);
+    }
+}
+
 int32_t microsnander_app(void* p) {
     UNUSED(p);
     App* app = malloc(sizeof(App));
@@ -680,6 +737,7 @@ int32_t microsnander_app(void* p) {
     app->menu_item = MenuSigmaStar;
     app->menu_console = false;
     app->ss_attempt = 0;
+    app->isp_stage = IspStagePowerOff;
     app->dialog = NULL;
     app->uart_failures = 0;
     app->queue = furi_message_queue_alloc(8, sizeof(AppEvent));
@@ -719,10 +777,11 @@ int32_t microsnander_app(void* p) {
         BridgeState st;
         bridge_get_state(app->bridge, &st);
         if(app->screen == ScreenSigmaStar || app->screen == ScreenSigmaStarDetails) {
+            signal_isp_stage(app, isp_stage(&st, app->ss_attempt), notification);
             if(st.ss_attempt == app->ss_attempt) {
                 if(st.ss_phase == SsPhaseTakenOver) {
                     show_dialog(app, &isp_cancelled);
-                } else if(st.ss_phase == SsPhaseReady || st.ss_phase == SsPhaseIdle) {
+                } else if(st.ss_phase == SsPhaseIdle) {
                     app->screen = ScreenStatus;
                 }
             }

@@ -43,8 +43,8 @@ typedef enum {
     SsPhaseIdle,
     SsPhaseWaiting,
     SsPhaseTakenOver, /* a host I2C request ended the waiting */
-    SsPhaseReady,
-    SsPhaseFailed, /* until the host's next I2C request */
+    SsPhaseReady, /* this and SsPhaseFailed: until the host's next I2C request */
+    SsPhaseFailed,
 } SsPhase;
 
 #define SS_STEP_COUNT 18
@@ -79,7 +79,6 @@ typedef struct {
     bool ss_starting; /* the power-on sequence is running */
     bool ss_answering; /* 0x49 answered the last probe */
     uint32_t ss_silent_ms; /* how long 0x49 has been silent */
-    uint32_t ss_polls_per_s;
     uint8_t ss_status[SS_STEP_COUNT];
     uint8_t ss_reg; /* byte read back from 0x59 */
     uint8_t ss_id[2]; /* SPI NAND ID read through 0x49 */
