@@ -117,9 +117,9 @@ either direction, with both directions busy too. Limits:
 - From the computer to the board, the Flipper slows the computer down instead of losing data. At
   921600 it sent at about 75% of the line rate, and at about half while its menu was in use.
 - The board cannot be slowed down. If the computer stops taking data, the app's buffer lasts for
-  44 ms at 921600 (0.35 s at 115200); later bytes are lost, and the screen does not show it: `RX`
-  counts them. macOS took everything even from a port that the program did not read for 8 s. With
-  the port closed, received bytes are dropped.
+  44 ms at 921600 (0.35 s at 115200); later bytes are lost and the UART screen shows how many (see
+  [Screens and menu](#screens-and-menu)). macOS took everything even from a port that the
+  program did not read for 8 s. With the port closed, received bytes are dropped.
 
 ### Pull-ups
 
@@ -178,7 +178,11 @@ The top line of the I2C and UART screens shows the USB state: `USB: off`, `USB: 
 - `NACK` and `ERR` (bus errors) since launch; above 99 shown as `NACK>99`, `ERR>99`.
 
 **UART screen:** the [baud rate](#baud-rate) in use (`Auto 115200 8N1`, or `921600 8N1` if chosen in
-the menu), then `TX` (pin 16) and `RX` (pin 15) byte counters.
+the menu), then `TX` (pin 16) and `RX` (pin 15) byte counters. `Lost 1 234` instead of `Bytes`: so
+many bytes from the board (`Lost>9 999`: more than that) came while the port was open but did not
+reach the computer, because it did not take them in time. `RX` includes them. The count starts anew
+each time the port is opened and stays on the screen after it is closed. Errors on the UART line
+itself are not counted.
 
 **Menu** (**OK**; Up/Down to move, **Back** to close):
 

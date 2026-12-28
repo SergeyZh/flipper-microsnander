@@ -78,6 +78,8 @@ typedef struct {
     uint32_t uart_baud; /* in force */
     uint64_t uart_tx_bytes;
     uint64_t uart_rx_bytes;
+    uint64_t uart_lost_bytes; /* received, but not given to the host while the USB port was open;
+                                 counted anew each time the port opens */
     BridgeEngine engine; /* selected in the menu; the SigmaStar start always uses bit-bang */
     uint8_t speed;
     uint64_t i2c_write_bytes;

@@ -237,7 +237,8 @@ static void draw_link_header(Canvas* canvas, const BridgeState* st, const char* 
 
 static void draw_status_subtitle(Canvas* canvas, const char* left, const char* right) {
     canvas_draw_str(canvas, 2, 20, left);
-    /* "HW 400 kHz" with "W 0x49 BUS ERR" needs the right margin for a visible gap. */
+    /* "HW 400 kHz" with "W 0x49 BUS ERR", or "Auto 460800 8N1" with "Lost>9 999", needs the right
+     * margin for a visible gap. */
     bool tight = canvas_string_width(canvas, left) + canvas_string_width(canvas, right) > 121;
     canvas_draw_str_aligned(canvas, tight ? 128 : 126, 20, AlignRight, AlignBottom, right);
     canvas_draw_line(canvas, 2, 24, 125, 24);
@@ -323,7 +324,16 @@ static void draw_status(Canvas* canvas, const BridgeState* st) {
         char line[24];
         const char* mode = st->uart_baud_setting == BRIDGE_UART_BAUD_AUTO ? "Auto " : "";
         snprintf(line, sizeof(line), "%s%lu 8N1", mode, st->uart_baud);
-        draw_status_subtitle(canvas, line, "Bytes");
+        char lost[sizeof("Lost 9 999")] = "Bytes";
+        if(st->uart_lost_bytes > 9999) {
+            strlcpy(lost, "Lost>9 999", sizeof(lost));
+        } else if(st->uart_lost_bytes) {
+            char digits[sizeof("9 999")];
+            const char* number =
+                format_grouped_number(digits + sizeof(digits) - 1, st->uart_lost_bytes);
+            snprintf(lost, sizeof(lost), "Lost %s", number);
+        }
+        draw_status_subtitle(canvas, line, lost);
         draw_byte_counter(canvas, 36, "TX", "Pin 16", st->uart_tx_bytes);
         draw_byte_counter(canvas, 49, "RX", "Pin 15", st->uart_rx_bytes);
     } else {

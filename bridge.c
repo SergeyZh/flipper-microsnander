@@ -103,6 +103,7 @@ struct Bridge {
     FuriHalSerialHandle* uart;
     FuriStreamBuffer* uart_rx;
     volatile uint64_t uart_rx_bytes; /* updated in the UART RX interrupt */
+    volatile uint64_t uart_lost_bytes; /* the same, and by the worker; reset in the USB interrupt */
     volatile uint32_t uart_baud; /* in force */
     volatile uint32_t uart_baud_req; /* menu setting */
     volatile uint32_t host_baud; /* the host's last rate within the limits */
@@ -380,7 +381,11 @@ static void cdc_state(void* context, CdcState state) {
 
 static void cdc_ctrl_line(void* context, CdcCtrlLine lines) {
     Bridge* b = context;
-    b->usb_port_open = (lines & CdcCtrlLineDTR) != 0;
+    bool open = (lines & CdcCtrlLineDTR) != 0;
+    FURI_CRITICAL_ENTER();
+    if(open && !b->usb_port_open) b->uart_lost_bytes = 0;
+    b->usb_port_open = open;
+    FURI_CRITICAL_EXIT();
 }
 
 static void cdc_config(void* context, struct usb_cdc_line_coding* config) {
@@ -399,19 +404,21 @@ static const CdcCallbacks cdc_callbacks = {
     .config_callback = cdc_config,
 };
 
-static void usb_send(Bridge* b, uint8_t* data, size_t len) {
+/** Returns how many bytes were sent: less than len if the host does not take them. */
+static size_t usb_send(Bridge* b, uint8_t* data, size_t len) {
     size_t off = 0;
     while(off < len) {
         size_t chunk = MIN(len - off, (size_t)CDC_DATA_SZ);
-        if(furi_semaphore_acquire(b->tx_sem, TX_TIMEOUT_MS) != FuriStatusOk) return;
+        if(furi_semaphore_acquire(b->tx_sem, TX_TIMEOUT_MS) != FuriStatusOk) return off;
         furi_hal_cdc_send(I2CB_CDC_CH, data + off, chunk);
         off += chunk;
     }
     if(len % CDC_DATA_SZ == 0) {
         /* zero-length packet ends a transfer of whole packets */
-        if(furi_semaphore_acquire(b->tx_sem, TX_TIMEOUT_MS) != FuriStatusOk) return;
+        if(furi_semaphore_acquire(b->tx_sem, TX_TIMEOUT_MS) != FuriStatusOk) return off;
         furi_hal_cdc_send(I2CB_CDC_CH, data, 0);
     }
+    return off;
 }
 
 /* ---------------------------------------------------------------- UART console */
@@ -422,15 +429,17 @@ static void uart_rx_callback(
     Bridge* b = context;
     uint8_t data[CDC_DATA_SZ];
     size_t received = 0;
+    size_t lost = 0;
     while(available) {
         size_t len = furi_hal_serial_dma_rx(uart, data, MIN(available, sizeof(data)));
         if(!len) break;
-        furi_stream_buffer_send(b->uart_rx, data, len, 0);
+        lost += len - furi_stream_buffer_send(b->uart_rx, data, len, 0);
         available -= len;
         received += len;
     }
     FURI_CRITICAL_ENTER();
     b->uart_rx_bytes += received;
+    if(b->usb_port_open) b->uart_lost_bytes += lost;
     FURI_CRITICAL_EXIT();
     furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
 }
@@ -532,7 +541,12 @@ static void uart_bridge(Bridge* b, bool read_usb) {
     FuriThreadPriority priority = furi_thread_get_current_priority();
     furi_thread_set_current_priority(FuriThreadPriorityHigh);
     size_t len = furi_stream_buffer_receive(b->uart_rx, data, sizeof(data), 0);
-    if(len && b->usb_connected) usb_send(b, data, len);
+    size_t lost = len && b->usb_connected ? len - usb_send(b, data, len) : 0;
+    if(lost) {
+        FURI_CRITICAL_ENTER();
+        if(b->usb_port_open) b->uart_lost_bytes += lost;
+        FURI_CRITICAL_EXIT();
+    }
     furi_thread_set_current_priority(priority);
     if(!furi_stream_buffer_is_empty(b->uart_rx)) {
         furi_thread_flags_set(furi_thread_get_id(b->thread), EvtUartRx);
@@ -981,6 +995,7 @@ void bridge_get_state(Bridge* b, BridgeState* state) {
     furi_mutex_release(b->mutex);
     FURI_CRITICAL_ENTER();
     state->uart_rx_bytes = b->uart_rx_bytes;
+    state->uart_lost_bytes = b->uart_lost_bytes;
     FURI_CRITICAL_EXIT();
     state->uart_baud_setting = b->uart_baud_req;
     state->uart_baud = b->uart_baud;
