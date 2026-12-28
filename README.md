@@ -36,13 +36,17 @@ Checked on official 1.5.1 with a SigmaStar board on 28 December 2026, partly on 
 same code: screens, menus and dialogs; a 128 KiB NAND read at 400 kHz with 10 kΩ pull-ups,
 compared with a reference; the ISP start from I2C and from UART; the UART boot log (at 115200); and
 **Vibro & sound** (the failure signal was not observed on the device). UART TX to the board was
-not rechecked, and other [baud rates](#baud-rate) were checked only inside the Flipper. The Momentum
-build was only compiled, not run. The pull-up measurements below were made on Momentum `mntm-011`
+not rechecked, and other [baud rates](#baud-rate) were checked only inside the Flipper. On Momentum
+`mntm-011`, the app starts and enables the SigmaStar ISP; flash reads and the UART console were not
+checked there with this version. The pull-up measurements below were made on Momentum `mntm-011`
 with an earlier version of the app.
 
 ## Build and install
 
-Needs Python 3 and [ufbt](https://github.com/flipperdevices/flipperzero-ufbt).
+Built FAPs for both firmware versions are on the
+[Releases](https://github.com/SergeyZh/flipper-microsnander/releases) page.
+
+Building them needs Python 3 and [ufbt](https://github.com/flipperdevices/flipperzero-ufbt).
 
 ```sh
 python3 -m venv .venv
@@ -313,6 +317,12 @@ no failure, which is no guarantee.
 ## Protocol
 
 [PROTOCOL.md](PROTOCOL.md): framing, commands, statuses, pins and the SigmaStar start sequence.
+
+## Releasing
+
+1. Set `fap_version` in `application.fam` (`major.minor`), commit and push `main`.
+2. Push a tag with the same version: `git tag -s v1.2 -m "1.2" && git push origin v1.2`.
+3. GitHub Actions builds both FAPs and creates a draft release. Check it and publish it.
 
 ## License
 
